@@ -16,7 +16,9 @@ import {
   Wand2,
   Send,
   MessageSquare,
-  Bot
+  Bot,
+  ChevronDown,
+  Clock
 } from 'lucide-react';
 
 const MOCK_RESUME = `\\documentclass{article}
@@ -74,6 +76,25 @@ export default function App() {
   const [error, setError] = useState(null);
   const [resumeMode, setResumeMode] = useState('edit'); // 'edit' | 'preview' | 'pdf'
   const [resumeFile, setResumeFile] = useState(null);
+
+  const [jobUrl, setJobUrl] = useState('');
+  const [isScraping, setIsScraping] = useState(false);
+
+  const [selectedModel, setSelectedModel] = useState('gemini-2.5-flash');
+  const [cooldowns, setCooldowns] = useState({
+    'gemini-2.5-flash': 0
+  });
+  const [now, setNow] = useState(Date.now());
+  const [isDropdownOpen, setIsDropdownOpen] = useState(false);
+
+  useEffect(() => {
+    const interval = setInterval(() => setNow(Date.now()), 1000);
+    return () => clearInterval(interval);
+  }, []);
+
+  const models = [
+    { id: 'gemini-2.5-flash', label: 'Gemini 2.5 Flash', tag: 'Advanced' }
+  ];
 
   const handleFileUpload = (e) => {
     const file = e.target.files[0];
@@ -160,12 +181,56 @@ export default function App() {
   const clearAll = () => {
     setResumeText('');
     setJobText('');
+    setJobUrl('');
     setResults(null);
     setError(null);
     setChatMessages([]);
     setChatInput('');
     setResumeFile(null);
     setResumeMode('edit');
+  };
+
+  const fetchJobFromUrl = async () => {
+    if (!jobUrl.trim()) return;
+    setIsScraping(true);
+    setError(null);
+    
+    try {
+      const apiKey = import.meta.env.VITE_FIRECRAWL_API_KEY;
+      if (!apiKey) {
+        throw new Error("Missing Firecrawl API Key in .env file.");
+      }
+
+      const res = await fetch('https://api.firecrawl.dev/v2/scrape', {
+        method: 'POST',
+        headers: {
+          'Authorization': `Bearer ${apiKey}`,
+          'Content-Type': 'application/json'
+        },
+        body: JSON.stringify({ 
+          url: jobUrl.trim(),
+          waitFor: 5000,
+          formats: ["markdown"]
+        })
+      });
+
+      if (!res.ok) {
+        const errorData = await res.json().catch(() => ({}));
+        throw new Error(errorData.error || `Firecrawl Error: ${res.status}`);
+      }
+
+      const data = await res.json();
+      if (data.success && data.data && data.data.markdown) {
+        setJobText(data.data.markdown);
+      } else {
+        throw new Error("Failed to extract text from URL.");
+      }
+    } catch (err) {
+      console.error(err);
+      setError(err.message || "Failed to fetch job description from URL.");
+    } finally {
+      setIsScraping(false);
+    }
   };
 
   const analyzeMatch = async () => {
@@ -186,8 +251,12 @@ export default function App() {
 
     const prompt = `
       You are an expert technical recruiter and Applicant Tracking System (ATS).
-      Analyze the provided resume against the provided job description.
-      Evaluate the match and return a JSON object containing:
+      First, analyze the provided "JOB DESCRIPTION" text to determine if it is indeed a job description or related career data.
+      If it is NOT a job description, set "isJobDescription" to false, and you do not need to populate the rest of the fields accurately (leave them empty or 0).
+      If it IS a job description, set "isJobDescription" to true, and analyze the provided resume against it.
+      
+      Return a JSON object containing:
+      - isJobDescription: A boolean indicating if the provided text is a valid job description.
       - score: An integer from 0 to 100 representing how well the resume matches the job requirements.
       - matched: An array of strings representing the key skills, tools, or requirements found in both.
       - missing: An array of strings representing the key skills, tools, or requirements present in the job description but missing from the resume.
@@ -216,18 +285,19 @@ export default function App() {
         responseSchema: {
           type: "OBJECT",
           properties: {
+            isJobDescription: { type: "BOOLEAN" },
             score: { type: "INTEGER" },
             matched: { type: "ARRAY", items: { type: "STRING" } },
             missing: { type: "ARRAY", items: { type: "STRING" } },
             advice: { type: "STRING" }
           },
-          required: ["score", "matched", "missing", "advice"]
+          required: ["isJobDescription", "score", "matched", "missing", "advice"]
         }
       }
     };
 
-    const fetchWithRetry = async (url, options, maxRetries = 5) => {
-      const delays = [1000, 2000, 4000, 8000, 16000];
+    const fetchWithRetry = async (url, options, maxRetries = 3) => {
+      const delays = [1000, 2000, 4000];
       for (let i = 0; i < maxRetries; i++) {
         try {
           const res = await fetch(url, options);
@@ -237,9 +307,22 @@ export default function App() {
           const errorData = await res.json().catch(() => ({}));
           console.error("Gemini API Error Detail:", errorData);
           const errorMessage = errorData.error?.message || `API Error: ${res.status}`;
+          
+          if (res.status === 429 || errorMessage.includes('Quota exceeded')) {
+             const match = errorMessage.match(/Please retry in ([\d\.]+)s/);
+             if (match) {
+               const seconds = parseFloat(match[1]);
+               setCooldowns(prev => ({
+                 ...prev,
+                 [selectedModel]: Date.now() + (seconds * 1000)
+               }));
+             }
+             throw new Error(errorMessage);
+          }
 
           if (i === maxRetries - 1) throw new Error(errorMessage);
         } catch (err) {
+          if (err.message && (err.message.includes('Quota exceeded') || err.message.includes('429'))) throw err;
           if (i === maxRetries - 1) throw err;
         }
         await new Promise(resolve => setTimeout(resolve, delays[i]));
@@ -248,7 +331,7 @@ export default function App() {
 
     try {
       const response = await fetchWithRetry(
-        `https://generativelanguage.googleapis.com/v1beta/models/gemini-2.5-flash:generateContent?key=${apiKey}`,
+        `https://generativelanguage.googleapis.com/v1beta/models/${selectedModel}:generateContent?key=${apiKey}`,
         {
           method: 'POST',
           headers: { 'Content-Type': 'application/json' },
@@ -265,7 +348,11 @@ export default function App() {
       setResults(parsedResult);
     } catch (err) {
       console.error(err);
-      setError("An error occurred while analyzing with Gemini AI. Please try again.");
+      if (err.message && err.message.includes("Quota exceeded")) {
+        setError("API Rate Limit Reached! Google's Free Tier limits requests per minute. Please wait 60 seconds and try again.");
+      } else {
+        setError("An error occurred while analyzing with Gemini AI. Please try again.");
+      }
     } finally {
       setIsAnalyzing(false);
     }
@@ -301,8 +388,8 @@ export default function App() {
       contents: [{ parts: [{ text: prompt }] }]
     };
 
-    const fetchWithRetry = async (url, options, maxRetries = 5) => {
-      const delays = [1000, 2000, 4000, 8000, 16000];
+    const fetchWithRetry = async (url, options, maxRetries = 3) => {
+      const delays = [1000, 2000, 4000];
       for (let i = 0; i < maxRetries; i++) {
         try {
           const res = await fetch(url, options);
@@ -313,8 +400,21 @@ export default function App() {
           console.error("Gemini API Error Detail:", errorData);
           const errorMessage = errorData.error?.message || `API Error: ${res.status}`;
 
+          if (res.status === 429 || errorMessage.includes('Quota exceeded')) {
+             const match = errorMessage.match(/Please retry in ([\d\.]+)s/);
+             if (match) {
+               const seconds = parseFloat(match[1]);
+               setCooldowns(prev => ({
+                 ...prev,
+                 [selectedModel]: Date.now() + (seconds * 1000)
+               }));
+             }
+             throw new Error(errorMessage);
+          }
+
           if (i === maxRetries - 1) throw new Error(errorMessage);
         } catch (err) {
+          if (err.message && (err.message.includes('Quota exceeded') || err.message.includes('429'))) throw err;
           if (i === maxRetries - 1) throw err;
         }
         await new Promise(resolve => setTimeout(resolve, delays[i]));
@@ -323,7 +423,7 @@ export default function App() {
 
     try {
       const response = await fetchWithRetry(
-        `https://generativelanguage.googleapis.com/v1beta/models/gemini-2.5-flash:generateContent?key=${apiKey}`,
+        `https://generativelanguage.googleapis.com/v1beta/models/${selectedModel}:generateContent?key=${apiKey}`,
         {
           method: 'POST',
           headers: { 'Content-Type': 'application/json' },
@@ -345,7 +445,11 @@ export default function App() {
       setResumeMode('preview'); // Automatically switch to preview to see the magic!
     } catch (err) {
       console.error(err);
-      setError("An error occurred while rewriting with Gemini AI. Please try again.");
+      if (err.message && err.message.includes("Quota exceeded")) {
+        setError("API Rate Limit Reached! Please wait 60 seconds and try again.");
+      } else {
+        setError("An error occurred while rewriting with Gemini AI. Please try again.");
+      }
     } finally {
       setIsRewriting(false);
     }
@@ -401,7 +505,7 @@ Answer the user's questions strictly based on this context. Be helpful, concise,
         ]
       };
 
-      const res = await fetch(`https://generativelanguage.googleapis.com/v1beta/models/gemini-2.5-flash:generateContent?key=${apiKey}`, {
+      const res = await fetch(`https://generativelanguage.googleapis.com/v1beta/models/${selectedModel}:generateContent?key=${apiKey}`, {
         method: 'POST',
         headers: { 'Content-Type': 'application/json' },
         body: JSON.stringify(payload)
@@ -453,7 +557,54 @@ Answer the user's questions strictly based on this context. Be helpful, concise,
               You can also get this section rewritten for the provided job description by clicking the "Rewrite with AI section" or manually editing the section.
             </p>
           </div>
-          <div className="flex gap-3">
+          <div className="flex items-center gap-3">
+            <div className="relative">
+              <button 
+                onClick={() => setIsDropdownOpen(!isDropdownOpen)}
+                className="px-4 py-2 text-sm font-medium text-slate-200 bg-slate-900 border border-slate-700 hover:border-slate-600 rounded-lg transition-colors flex items-center gap-2"
+              >
+                {models.find(m => m.id === selectedModel)?.label}
+                <ChevronDown className={`w-4 h-4 text-slate-500 transition-transform ${isDropdownOpen ? 'rotate-180' : ''}`} />
+              </button>
+              
+              {isDropdownOpen && (
+                <>
+                  <div className="fixed inset-0 z-10" onClick={() => setIsDropdownOpen(false)}></div>
+                  <div className="absolute right-0 mt-2 w-[280px] bg-[#1e1e24] border border-slate-700/80 rounded-2xl shadow-xl overflow-hidden z-20 pb-2 pt-1.5 animate-in fade-in zoom-in-95 duration-200">
+                    <div className="px-4 py-2 text-[11px] font-semibold text-slate-400 uppercase tracking-wider">Model</div>
+                    {models.map(model => {
+                       const cd = cooldowns[model.id];
+                       const isOnCooldown = cd > now;
+                       const secondsLeft = Math.ceil((cd - now) / 1000);
+                       
+                       return (
+                         <button
+                           key={model.id}
+                           disabled={isOnCooldown}
+                           onClick={() => {
+                             setSelectedModel(model.id);
+                             setIsDropdownOpen(false);
+                           }}
+                           className={`w-full text-left px-3 py-2.5 flex items-center justify-between text-sm transition-colors border ${selectedModel === model.id ? 'border-indigo-500/50 bg-indigo-500/10 mx-2 my-1 rounded-lg w-[calc(100%-16px)]' : 'border-transparent hover:bg-slate-800 mx-0 rounded-none'} ${isOnCooldown ? 'opacity-50 cursor-not-allowed' : 'cursor-pointer'}`}
+                         >
+                           <span className={`font-medium ${selectedModel === model.id ? 'text-indigo-300' : 'text-slate-200'}`}>
+                             {model.label}
+                           </span>
+                           {isOnCooldown ? (
+                             <span className="flex items-center gap-1 text-[10px] text-rose-400 font-medium bg-rose-500/10 px-2 py-0.5 rounded-full">
+                               <Clock className="w-3 h-3" />
+                               {secondsLeft}s
+                             </span>
+                           ) : (
+                             <span className="text-[10px] font-medium bg-slate-800 text-slate-400 px-2 py-0.5 rounded-full">{model.tag}</span>
+                           )}
+                         </button>
+                       );
+                    })}
+                  </div>
+                </>
+              )}
+            </div>
             <button
               onClick={loadExample}
               className="px-4 py-2 text-sm font-medium text-indigo-400 bg-indigo-500/10 rounded-lg hover:bg-indigo-500/20 transition-colors flex items-center"
@@ -575,13 +726,32 @@ Answer the user's questions strictly based on this context. Be helpful, concise,
 
             {/* Job Description Input */}
             <div className="flex-1 bg-slate-900 rounded-xl shadow-sm border border-slate-800 overflow-hidden flex flex-col min-h-[300px]">
-              <div className="bg-slate-950/50 px-4 py-3 border-b border-slate-800 flex items-center gap-2">
-                <h2 className="font-semibold text-slate-200">Job Description</h2>
+              <div className="bg-slate-950/50 px-4 py-3 border-b border-slate-800 flex flex-col gap-3">
+                <div className="flex items-center gap-2">
+                  <h2 className="font-semibold text-slate-200">Job Description</h2>
+                </div>
+                <div className="flex flex-col sm:flex-row gap-2">
+                  <input
+                    type="url"
+                    value={jobUrl}
+                    onChange={(e) => setJobUrl(e.target.value)}
+                    placeholder="https://example.com/job-posting"
+                    className="flex-1 px-3 py-2 text-sm bg-slate-950 border border-slate-800 rounded-lg focus:outline-none focus:ring-2 focus:ring-indigo-500 text-slate-300 placeholder-slate-600"
+                    disabled={isScraping}
+                  />
+                  <button
+                    onClick={fetchJobFromUrl}
+                    disabled={isScraping || !jobUrl.trim()}
+                    className="px-4 py-2 bg-indigo-600 hover:bg-indigo-500 disabled:opacity-50 text-white text-sm font-medium rounded-lg transition-colors flex items-center justify-center whitespace-nowrap shadow-sm"
+                  >
+                    {isScraping ? "Fetching..." : "Fetch Job Data"}
+                  </button>
+                </div>
               </div>
               <textarea
                 value={jobText}
                 onChange={(e) => setJobText(e.target.value)}
-                placeholder="Paste the job description here..."
+                placeholder="Paste the job description here, or fetch from a URL above..."
                 className="w-full flex-1 p-4 resize-none bg-transparent focus:outline-none focus:ring-2 focus:ring-inset focus:ring-indigo-500 text-sm leading-relaxed text-slate-300"
                 spellCheck="false"
               />
@@ -633,8 +803,18 @@ Answer the user's questions strictly based on this context. Be helpful, concise,
               {results && !isAnalyzing && (
                 <div className="space-y-8 animate-in fade-in duration-500">
 
-                  {/* Score Ring */}
-                  <div className="flex flex-col items-center pt-2">
+                  {!results.isJobDescription ? (
+                    <div className="flex flex-col items-center justify-center text-center p-8 bg-rose-500/10 border border-rose-500/20 rounded-xl">
+                      <AlertTriangle className="w-12 h-12 text-rose-500 mb-4" />
+                      <h3 className="text-xl font-bold text-rose-400 mb-2">Not a job, sorry</h3>
+                      <p className="text-slate-300 text-sm">
+                        The provided text does not appear to be a job description. Please provide a valid job description to get compatibility insights.
+                      </p>
+                    </div>
+                  ) : (
+                    <>
+                      {/* Score Ring */}
+                      <div className="flex flex-col items-center pt-2">
                     <div className="relative w-40 h-40">
                       <svg viewBox="0 0 36 36" className="w-full h-full transform -rotate-90">
                         <path
@@ -717,6 +897,8 @@ Answer the user's questions strictly based on this context. Be helpful, concise,
                       </div>
                     </div>
                   </div>
+                  </>
+                  )}
 
                   {/* Gemini Chat Section */}
                   <div className="pt-6 border-t border-slate-800/50 mt-6">
