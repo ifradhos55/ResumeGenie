@@ -1,26 +1,26 @@
-# Resume Genie ATS Compliance System
+# ResumeGenie v2 — AI ATS Compliance & Resume Tailoring
 
-Resume Genie is an ATS Compliance System built to evaluate and optimize resumes against specific job descriptions. 
+ResumeGenie is a modern ATS compliance, keyword gap analysis, and resume tailoring studio built with React, Vite, Tailwind CSS, and Vercel Serverless Functions.
 
-## Overview
+## Key Features
 
-The application utilizes Google's Gemini 2.5 Flash model to perform fast, high-accuracy analysis. Users supply a job description and their resume, which can be provided in one of three formats:
-* An attached PDF document
-* Raw LaTeX code
-* Plain text
+- **Zero-Friction Usability:** Works immediately in **Instant Local ATS Mode** with no API key required, or connect **Google Gemini** (via server-side `GEMINI_API_KEY` on Vercel or Bring-Your-Own-Key in the in-app Settings modal) for deep semantic scoring, native PDF analysis, AI rewrites, and interactive coaching.
+- **Multi-Format Resume Workspace:** Drag-and-drop or paste **LaTeX (`.tex`)**, **Plain Text / Markdown**, or **PDF** resumes. Includes an upgraded XSS-safe LaTeX live preview, one-click Copy, Download (`.tex`/`.txt`), and Print-to-PDF export.
+- **Actionable Keyword Queue & AI Diff View:** Click any missing keyword in the ATS dashboard to queue it, then weave selected keywords into your resume with one click. Every AI rewrite opens a line-by-line **Diff** view so you can keep or revert changes safely.
+- **Built-in Job URL Importer:** Server-side `/api/fetch-job` extracts structured `JobPosting` JSON-LD and clean HTML text out of the box (with optional Firecrawl support for JS-rendered career boards).
+- **Refinement Coach Chat:** Persistent, markdown-rendered Gemini chat grounded in your resume, job description, and latest match analysis, complete with one-click starter prompts.
+- **Auto-Saved Drafts:** Resume, job description, and URL drafts persist automatically in `localStorage`.
 
-## Analysis Process
+## Local Development
 
-Upon submission, the application securely passes the resume and job description to the Gemini 2.5 Flash API. If a PDF is attached, the system leverages Gemini's native multimodal capabilities to analyze the document directly via the `inlineData` API, eliminating the need for intermediary text extraction. The model acts as an expert technical recruiter, employing natural language processing to identify semantic matches, root-word alignments, and contextual gaps between the candidate's experience and the role's requirements.
+```bash
+npm install
+npm run dev
+```
 
-## Results Display
+Copy `.env.example` to `.env` if you want to supply default keys locally, or enter your Gemini API key directly in the in-app **Settings** modal.
 
-The API response is parsed and rendered into a structured dashboard consisting of:
-* **Match Score:** A quantitative metric indicating overall alignment.
-* **Optimization Summary:** Actionable advice detailing primary areas for improvement.
-* **Missing Keywords:** Specific skills or qualifications required by the job but not found in the resume.
-* **Matched Keywords:** Skills successfully identified in both documents.
+## Deploying to Vercel
 
-## Interactive Refinement
-
-The results panel includes a persistent chat interface powered by Gemini. The chat automatically inherits the context of the user's resume, the job description, and the latest analysis results via system instructions. This allows the user to query the model for granular advice or specific rewrites based on the existing analysis.
+1. Push the repository and deploy with `vercel --prod` (or connect the GitHub repo in Vercel).
+2. *(Optional, recommended)* Add `GEMINI_API_KEY` (and optionally `FIRECRAWL_API_KEY`) in **Vercel Project Settings → Environment Variables**. Keys stay server-side inside `/api/gemini` and `/api/fetch-job` and are never exposed in the client bundle.

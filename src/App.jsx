@@ -1,272 +1,236 @@
-import React, { useState, useEffect } from 'react';
+import React, { useState, useEffect, useCallback } from 'react';
+import { Sparkles, AlertTriangle, RefreshCw, CheckCircle2 } from 'lucide-react';
+import Header from './components/Header';
+import SettingsModal from './components/SettingsModal';
+import ResumePanel from './components/ResumePanel';
+import JobPanel from './components/JobPanel';
+import ResultsPanel from './components/ResultsPanel';
+import { MOCK_RESUME, MOCK_JOB } from './lib/constants';
 import {
-  FileText,
-  Briefcase,
-  Play,
-  CheckCircle,
-  XCircle,
-  Sparkles,
-  AlertTriangle,
-  Lightbulb,
-  FileBadge,
-  RefreshCw,
-  Eye,
-  Code,
-  Cpu,
-  Wand2,
-  Send,
-  MessageSquare,
-  Bot,
-  ChevronDown,
-  Clock
-} from 'lucide-react';
+  callGemini,
+  checkServerCapabilities,
+  fetchJobDescriptionFromUrl,
+  getEffectiveClientGeminiKey
+} from './lib/api';
+import { analyzeLocally } from './lib/localAts';
 
-const MOCK_RESUME = `\\documentclass{article}
-\\begin{document}
-\\section*{Jane Doe}
-San Francisco, CA | jane.doe@email.com | (555) 123-4567
+const DRAFT_KEYS = {
+  resume: 'resumegenie_draft_resume',
+  job: 'resumegenie_draft_job',
+  url: 'resumegenie_draft_url'
+};
 
-\\subsection*{PROFESSIONAL SUMMARY}
-Experienced Frontend Developer with 4 years of experience building scalable web applications. Proficient in modern JavaScript, HTML, and CSS. Adept at working in agile environments and collaborating with cross-functional teams to deliver high-quality software.
-
-\\subsection*{SKILLS}
-\\begin{itemize}
-  \\item \\textbf{Languages:} JavaScript (ES6+), HTML5, CSS3, SASS
-  \\item \\textbf{Frameworks:} React.js, Redux, Next.js
-  \\item \\textbf{Tools:} Git, Webpack, Jest, React Testing Library, NPM
-\\end{itemize}
-
-\\subsection*{EXPERIENCE}
-\\textbf{Frontend Developer} | TechCorp Inc. | 2020 - Present
-\\begin{itemize}
-  \\item Developed scalable user interfaces for e-commerce platforms using React and Redux.
-  \\item Architected and integrated GraphQL endpoints for improved data fetching.
-  \\item Optimized web page performance, reducing load times by 30\\%.
-\\end{itemize}
-\\end{document}`;
-
-const MOCK_JOB = `Senior Frontend Engineer (React/TypeScript)
-
-About the Role
-We are looking for a Senior Frontend Engineer to join our core product team. You will be responsible for building complex, data-driven web applications using modern web technologies. You will work closely with backend engineers, designers, and product managers to deliver a seamless user experience.
-
-Responsibilities
-- Architect and develop new features using React and TypeScript.
-- Manage application state using Redux or Zustand.
-- Integrate with backend services using GraphQL and Apollo Client.
-- Set up and maintain CI/CD pipelines and deploy to cloud platforms like AWS or Vercel.
-- Ensure the application meets strict web accessibility (WCAG) standards.
-- Mentor junior developers and conduct code reviews.
-
-Qualifications
-- 5+ years of experience in frontend development.
-- Deep expertise in React and strongly typed languages (TypeScript).
-- Experience with state management tools (Redux, Zustand, Context API).
-- Familiarity with GraphQL and Apollo Client.
-- Experience with cloud platforms (AWS, Vercel, Netlify).
-- Strong understanding of web accessibility (a11y) standards.
-- Excellent communication skills.
-Bonus: Experience with backend technologies like Node.js and frameworks like Next.js.`;
+function loadDraft(key) {
+  try {
+    return localStorage.getItem(key) || '';
+  } catch {
+    return '';
+  }
+}
 
 export default function App() {
-  const [resumeText, setResumeText] = useState('');
-  const [jobText, setJobText] = useState('');
-  const [isAnalyzing, setIsAnalyzing] = useState(false);
-  const [results, setResults] = useState(null);
-  const [error, setError] = useState(null);
-  const [resumeMode, setResumeMode] = useState('edit'); // 'edit' | 'preview' | 'pdf'
-  const [resumeFile, setResumeFile] = useState(null);
+  const [resumeText, setResumeText] = useState(() => loadDraft(DRAFT_KEYS.resume));
+  const [jobText, setJobText] = useState(() => loadDraft(DRAFT_KEYS.job));
+  const [jobUrl, setJobUrl] = useState(() => loadDraft(DRAFT_KEYS.url));
+  const [jobMeta, setJobMeta] = useState(null);
 
-  const [jobUrl, setJobUrl] = useState('');
-  const [isScraping, setIsScraping] = useState(false);
+  const [resumeMode, setResumeMode] = useState('edit'); // 'edit' | 'preview' | 'diff' | 'pdf'
+  const [resumeFile, setResumeFile] = useState(null);
+  const [previousResume, setPreviousResume] = useState(null);
 
   const [selectedModel, setSelectedModel] = useState('gemini-2.5-flash');
-  const [cooldowns, setCooldowns] = useState({
-    'gemini-2.5-flash': 0
-  });
+  const [cooldowns, setCooldowns] = useState({});
   const [now, setNow] = useState(Date.now());
-  const [isDropdownOpen, setIsDropdownOpen] = useState(false);
 
-  useEffect(() => {
-    const interval = setInterval(() => setNow(Date.now()), 1000);
-    return () => clearInterval(interval);
-  }, []);
+  const [serverCapabilities, setServerCapabilities] = useState({
+    proxyAvailable: false,
+    hasServerGeminiKey: false,
+    hasServerFirecrawlKey: false
+  });
+  const [hasClientKey, setHasClientKey] = useState(() => Boolean(getEffectiveClientGeminiKey()));
+  const [settingsOpen, setSettingsOpen] = useState(false);
 
-  const models = [
-    { id: 'gemini-2.5-flash', label: 'Gemini 2.5 Flash', tag: 'Advanced' }
-  ];
-
-  const handleFileUpload = (e) => {
-    const file = e.target.files[0];
-    if (!file) return;
-
-    if (file.type !== 'application/pdf') {
-      setError('Only PDF files are supported currently.');
-      return;
-    }
-
-    const reader = new FileReader();
-    reader.onload = (event) => {
-      const base64Data = event.target.result.split(',')[1];
-      setResumeFile({
-        name: file.name,
-        mimeType: file.type,
-        base64: base64Data
-      });
-      setResumeMode('pdf');
-      setShowRewriteUi(false);
-      setResumeText(''); // clear text to avoid confusion
-    };
-    reader.readAsDataURL(file);
-  };
-
-  const [rewritePrompt, setRewritePrompt] = useState('');
+  const [isAnalyzing, setIsAnalyzing] = useState(false);
+  const [isScraping, setIsScraping] = useState(false);
   const [isRewriting, setIsRewriting] = useState(false);
-  const [showRewriteUi, setShowRewriteUi] = useState(false);
+  const [rewritePrompt, setRewritePrompt] = useState('');
+
+  const [results, setResults] = useState(null);
+  const [previousScore, setPreviousScore] = useState(null);
+  const [selectedMissingKeywords, setSelectedMissingKeywords] = useState([]);
 
   const [chatMessages, setChatMessages] = useState([]);
   const [chatInput, setChatInput] = useState('');
   const [isChatting, setIsChatting] = useState(false);
 
-  const renderLatex = (latex) => {
-    if (!latex) return '<p class="text-slate-400 italic">No content to preview.</p>';
-    let html = latex;
+  const [error, setError] = useState(null);
+  const [toast, setToast] = useState(null);
 
-    // Extract document body if present
-    const bodyMatch = html.match(/\\begin\{document\}([\s\S]*?)\\end\{document\}/);
-    if (bodyMatch) html = bodyMatch[1];
+  const showToast = useCallback((message) => {
+    setToast(message);
+    setTimeout(() => {
+      setToast((curr) => (curr === message ? null : curr));
+    }, 2600);
+  }, []);
 
-    // Basic escaping
-    html = html.replace(/\\%/g, '%').replace(/\\&/g, '&');
+  // Refresh clock for rate-limit countdowns
+  useEffect(() => {
+    const interval = setInterval(() => setNow(Date.now()), 1000);
+    return () => clearInterval(interval);
+  }, []);
 
-    // Typography
-    html = html.replace(/\\textbf\{([^}]+)\}/g, '<strong class="font-bold text-slate-100">$1</strong>');
-    html = html.replace(/\\textit\{([^}]+)\}/g, '<em class="italic">$1</em>');
+  // Check server API capabilities on mount
+  useEffect(() => {
+    checkServerCapabilities().then(setServerCapabilities);
+  }, []);
 
-    // Sections
-    html = html.replace(/\\section\*?\{([^}]+)\}/g, '<h2 class="text-2xl font-bold mt-6 mb-3 pb-1 border-b border-slate-800 text-slate-100">$1</h2>');
-    html = html.replace(/\\subsection\*?\{([^}]+)\}/g, '<h3 class="text-lg font-semibold mt-5 mb-2 text-slate-200">$1</h3>');
+  // Auto-save drafts to localStorage
+  useEffect(() => {
+    try {
+      localStorage.setItem(DRAFT_KEYS.resume, resumeText);
+    } catch {
+      // ignore
+    }
+  }, [resumeText]);
 
-    // Lists
-    html = html.replace(/\\begin\{itemize\}/g, '<ul class="list-disc pl-6 mb-4 space-y-1.5 text-slate-300">');
-    html = html.replace(/\\end\{itemize\}/g, '</ul>');
-    html = html.replace(/\\item\s*(.*)/g, '<li>$1</li>');
+  useEffect(() => {
+    try {
+      localStorage.setItem(DRAFT_KEYS.job, jobText);
+    } catch {
+      // ignore
+    }
+  }, [jobText]);
 
-    // Line breaks
-    html = html.replace(/\\\\/g, '<br/>');
+  useEffect(() => {
+    try {
+      localStorage.setItem(DRAFT_KEYS.url, jobUrl);
+    } catch {
+      // ignore
+    }
+  }, [jobUrl]);
 
-    // Clean up empty lines and wrap floating text in paragraphs
-    const blocks = html.split(/\n\s*\n/);
-    const wrappedBlocks = blocks.map(block => {
-      const trimmed = block.trim();
-      if (!trimmed) return '';
-      if (trimmed.startsWith('<h') || trimmed.startsWith('<ul') || trimmed.startsWith('</ul') || trimmed.startsWith('<li')) {
-        return trimmed;
-      }
-      return `<p class="mb-3 text-slate-300 leading-relaxed">${trimmed}</p>`;
-    });
+  const aiStatus = serverCapabilities.hasServerGeminiKey
+    ? hasClientKey
+      ? 'byok'
+      : 'server'
+    : hasClientKey
+      ? 'byok'
+      : 'local';
 
-    return wrappedBlocks.join('\n');
+  const canUseAi = aiStatus === 'server' || aiStatus === 'byok';
+
+  const handleKeysUpdated = () => {
+    setHasClientKey(Boolean(getEffectiveClientGeminiKey()));
+    showToast('API settings saved');
+  };
+
+  const handleCooldown = (model, until) => {
+    setCooldowns((prev) => ({ ...prev, [model]: until }));
   };
 
   const loadExample = () => {
     setResumeText(MOCK_RESUME);
     setJobText(MOCK_JOB);
-    setResults(null);
-    setError(null);
+    setJobUrl('');
+    setJobMeta(null);
     setResumeFile(null);
     setResumeMode('edit');
+    setPreviousResume(null);
+    setResults(null);
+    setPreviousScore(null);
+    setSelectedMissingKeywords([]);
+    setChatMessages([]);
+    setError(null);
+    showToast('Loaded sample LaTeX resume & Senior Frontend JD');
   };
 
   const clearAll = () => {
     setResumeText('');
     setJobText('');
     setJobUrl('');
-    setResults(null);
-    setError(null);
-    setChatMessages([]);
-    setChatInput('');
+    setJobMeta(null);
     setResumeFile(null);
     setResumeMode('edit');
+    setPreviousResume(null);
+    setResults(null);
+    setPreviousScore(null);
+    setSelectedMissingKeywords([]);
+    setChatMessages([]);
+    setChatInput('');
+    setError(null);
+    showToast('Workspace cleared');
   };
 
-  const fetchJobFromUrl = async () => {
+  const handleFetchJobUrl = async () => {
     if (!jobUrl.trim()) return;
     setIsScraping(true);
     setError(null);
-    
+
     try {
-      const apiKey = import.meta.env.VITE_FIRECRAWL_API_KEY;
-      if (!apiKey) {
-        throw new Error("Missing Firecrawl API Key in .env file.");
-      }
-
-      const res = await fetch('https://api.firecrawl.dev/v2/scrape', {
-        method: 'POST',
-        headers: {
-          'Authorization': `Bearer ${apiKey}`,
-          'Content-Type': 'application/json'
-        },
-        body: JSON.stringify({ 
-          url: jobUrl.trim(),
-          waitFor: 5000,
-          formats: ["markdown"]
-        })
-      });
-
-      if (!res.ok) {
-        const errorData = await res.json().catch(() => ({}));
-        throw new Error(errorData.error || `Firecrawl Error: ${res.status}`);
-      }
-
-      const data = await res.json();
-      if (data.success && data.data && data.data.markdown) {
-        setJobText(data.data.markdown);
+      const data = await fetchJobDescriptionFromUrl(jobUrl);
+      if (data?.text) {
+        setJobText(data.text);
+        setJobMeta({ title: data.title, source: data.source });
+        showToast(`Imported job description (${data.source || 'web'})`);
       } else {
-        throw new Error("Failed to extract text from URL.");
+        throw new Error('Could not extract job text from that URL.');
       }
     } catch (err) {
-      console.error(err);
-      setError(err.message || "Failed to fetch job description from URL.");
+      setError(err?.message || 'Failed to fetch job description from URL.');
     } finally {
       setIsScraping(false);
     }
   };
 
-  const analyzeMatch = async () => {
+  const handleAnalyze = async () => {
     if ((!resumeText.trim() && !resumeFile) || !jobText.trim()) return;
 
     setIsAnalyzing(true);
-    setResults(null);
     setError(null);
-    setChatMessages([]);
+    if (results?.isJobDescription) {
+      setPreviousScore(results.score);
+    }
+    setSelectedMissingKeywords([]);
 
-    const apiKey = import.meta.env.VITE_GEMINI_API_KEY;
-
-    if (!apiKey || apiKey === "your_actual_key_here") {
-      setError("Missing API Key. Please add your VITE_GEMINI_API_KEY to the .env file.");
-      setIsAnalyzing(false);
+    // If no Gemini key is available (neither server nor BYOK), run Instant Local ATS Mode
+    if (!canUseAi) {
+      if (resumeFile) {
+        setError(
+          'PDF analysis requires Gemini AI. Add a free Gemini API key in Settings, or paste your resume text for Instant Local ATS Mode.'
+        );
+        setIsAnalyzing(false);
+        return;
+      }
+      setTimeout(() => {
+        const localResult = analyzeLocally(resumeText, jobText);
+        setResults(localResult);
+        setIsAnalyzing(false);
+      }, 320);
       return;
     }
 
-    const prompt = `
-      You are an expert technical recruiter and Applicant Tracking System (ATS).
-      First, analyze the provided "JOB DESCRIPTION" text to determine if it is indeed a job description or related career data.
-      If it is NOT a job description, set "isJobDescription" to false, and you do not need to populate the rest of the fields accurately (leave them empty or 0).
-      If it IS a job description, set "isJobDescription" to true, and analyze the provided resume against it.
-      
-      Return a JSON object containing:
-      - isJobDescription: A boolean indicating if the provided text is a valid job description.
-      - score: An integer from 0 to 100 representing how well the resume matches the job requirements.
-      - matched: An array of strings representing the key skills, tools, or requirements found in both.
-      - missing: An array of strings representing the key skills, tools, or requirements present in the job description but missing from the resume.
-      - advice: A 1-2 sentence summary of your analysis and actionable advice for the candidate.
+    const prompt = `You are an expert technical recruiter and Applicant Tracking System (ATS).
+First, evaluate whether the JOB DESCRIPTION text is a genuine job posting or career role specification.
+If it is NOT a job description, set "isJobDescription" to false and set scores to 0 and arrays to [].
+If it IS a job description, set "isJobDescription" to true and perform a thorough, honest ATS analysis comparing the RESUME to the JOB DESCRIPTION.
 
-      ${resumeFile ? "RESUME IS ATTACHED AS PDF DOCUMENT." : `RESUME:\n${resumeText}`}
+Return strictly valid JSON with:
+- isJobDescription: boolean
+- score: integer 0-100 overall ATS match score
+- breakdown: object with integer 0-100 scores for:
+  - skills (technical & domain skill overlap)
+  - keywords (exact & semantic ATS keyword coverage)
+  - experience (seniority, scope & years alignment)
+  - impact (quantified results, clarity & ATS readability)
+- matched: array of concise strings (key skills/tools/qualifications present in both)
+- missing: array of concise strings (important skills/tools/requirements in JD missing from resume, ordered by priority)
+- advice: 2-sentence executive summary of fit and main lever to improve
+- topFixes: array of exactly 3 short, specific, actionable recommendations for the candidate
 
-      JOB DESCRIPTION:
-      ${jobText}
-    `;
+${resumeFile ? 'RESUME IS ATTACHED AS A PDF DOCUMENT.' : `RESUME:\n${resumeText}`}
+
+JOB DESCRIPTION:
+${jobText}`;
 
     const parts = [{ text: prompt }];
     if (resumeFile) {
@@ -281,690 +245,349 @@ export default function App() {
     const payload = {
       contents: [{ parts }],
       generationConfig: {
-        responseMimeType: "application/json",
+        responseMimeType: 'application/json',
         responseSchema: {
-          type: "OBJECT",
+          type: 'OBJECT',
           properties: {
-            isJobDescription: { type: "BOOLEAN" },
-            score: { type: "INTEGER" },
-            matched: { type: "ARRAY", items: { type: "STRING" } },
-            missing: { type: "ARRAY", items: { type: "STRING" } },
-            advice: { type: "STRING" }
+            isJobDescription: { type: 'BOOLEAN' },
+            score: { type: 'INTEGER' },
+            breakdown: {
+              type: 'OBJECT',
+              properties: {
+                skills: { type: 'INTEGER' },
+                keywords: { type: 'INTEGER' },
+                experience: { type: 'INTEGER' },
+                impact: { type: 'INTEGER' }
+              },
+              required: ['skills', 'keywords', 'experience', 'impact']
+            },
+            matched: { type: 'ARRAY', items: { type: 'STRING' } },
+            missing: { type: 'ARRAY', items: { type: 'STRING' } },
+            advice: { type: 'STRING' },
+            topFixes: { type: 'ARRAY', items: { type: 'STRING' } }
           },
-          required: ["isJobDescription", "score", "matched", "missing", "advice"]
+          required: [
+            'isJobDescription',
+            'score',
+            'breakdown',
+            'matched',
+            'missing',
+            'advice',
+            'topFixes'
+          ]
         }
-      }
-    };
-
-    const fetchWithRetry = async (url, options, maxRetries = 3) => {
-      const delays = [1000, 2000, 4000];
-      for (let i = 0; i < maxRetries; i++) {
-        try {
-          const res = await fetch(url, options);
-          if (res.ok) return res;
-
-          // Improved error logging
-          const errorData = await res.json().catch(() => ({}));
-          console.error("Gemini API Error Detail:", errorData);
-          const errorMessage = errorData.error?.message || `API Error: ${res.status}`;
-          
-          if (res.status === 429 || errorMessage.includes('Quota exceeded')) {
-             const match = errorMessage.match(/Please retry in ([\d\.]+)s/);
-             if (match) {
-               const seconds = parseFloat(match[1]);
-               setCooldowns(prev => ({
-                 ...prev,
-                 [selectedModel]: Date.now() + (seconds * 1000)
-               }));
-             }
-             throw new Error(errorMessage);
-          }
-
-          if (i === maxRetries - 1) throw new Error(errorMessage);
-        } catch (err) {
-          if (err.message && (err.message.includes('Quota exceeded') || err.message.includes('429'))) throw err;
-          if (i === maxRetries - 1) throw err;
-        }
-        await new Promise(resolve => setTimeout(resolve, delays[i]));
       }
     };
 
     try {
-      const response = await fetchWithRetry(
-        `https://generativelanguage.googleapis.com/v1beta/models/${selectedModel}:generateContent?key=${apiKey}`,
-        {
-          method: 'POST',
-          headers: { 'Content-Type': 'application/json' },
-          body: JSON.stringify(payload)
-        }
-      );
+      const data = await callGemini({
+        model: selectedModel,
+        payload,
+        onCooldown: handleCooldown
+      });
+      const resultText = data?.candidates?.[0]?.content?.parts?.[0]?.text;
+      if (!resultText) throw new Error('Empty response from Gemini.');
 
-      const data = await response.json();
-      const resultText = data.candidates?.[0]?.content?.parts?.[0]?.text;
-
-      if (!resultText) throw new Error("Invalid response from AI");
-
-      const parsedResult = JSON.parse(resultText);
-      setResults(parsedResult);
+      const parsed = JSON.parse(resultText);
+      setResults({ ...parsed, mode: 'gemini' });
+      setChatMessages([]);
     } catch (err) {
-      console.error(err);
-      if (err.message && err.message.includes("Quota exceeded")) {
-        setError("API Rate Limit Reached! Google's Free Tier limits requests per minute. Please wait 60 seconds and try again.");
+      const msg = err?.message || 'Analysis failed.';
+      if (msg.startsWith('RATE_LIMIT:')) {
+        setError(
+          'Gemini rate limit reached. Try switching to Gemini 2.5 Flash-Lite in the model menu or wait a moment.'
+        );
+      } else if (msg.startsWith('NO_API_KEY:') || msg.startsWith('AUTH_ERROR:')) {
+        setError(msg.replace(/^(NO_API_KEY:|AUTH_ERROR:)\s*/, ''));
+        setSettingsOpen(true);
       } else {
-        setError("An error occurred while analyzing with Gemini AI. Please try again.");
+        setError(msg);
       }
     } finally {
       setIsAnalyzing(false);
     }
   };
 
-  const rewriteResume = async () => {
-    if (!resumeText.trim() || !rewritePrompt.trim()) return;
+  const handleRewrite = async (instruction) => {
+    const cleanInstruction = (instruction || '').trim();
+    if (!resumeText.trim() || !cleanInstruction) return;
+
+    if (!canUseAi) {
+      setError('AI Rewriting requires a Gemini API key. Add one in Settings to enable it.');
+      setSettingsOpen(true);
+      return;
+    }
 
     setIsRewriting(true);
     setError(null);
 
-    const apiKey = import.meta.env.VITE_GEMINI_API_KEY;
+    const prompt = `You are an expert executive resume writer and LaTeX/ATS specialist.
+Update the user's resume according to this instruction:
+"${cleanInstruction}"
 
-    if (!apiKey || apiKey === "your_actual_key_here") {
-      setError("Missing API Key. Please add your VITE_GEMINI_API_KEY to the .env file.");
-      setIsRewriting(false);
-      return;
-    }
+Rules:
+1. Preserve the exact format (if it is LaTeX, output valid complete LaTeX; if plain text, output clean plain text).
+2. Keep the candidate's real companies, titles, and dates intact — never fabricate employers or degrees.
+3. Return ONLY the updated resume text with no conversational commentary.
 
-    const prompt = `
-      You are an expert resume writer. The user wants to update their LaTeX resume based on the following instruction:
-      "${rewritePrompt}"
-      
-      CURRENT RESUME (LaTeX):
-      ${resumeText}
-      
-      Respond ONLY with the complete, updated LaTeX code for the resume. 
-      Do not include any conversational text. Keep the rest of the document intact, only changing what was requested.
-      If you use markdown code blocks, use only \`\`\`latex and \`\`\`.
-    `;
-
-    const payload = {
-      contents: [{ parts: [{ text: prompt }] }]
-    };
-
-    const fetchWithRetry = async (url, options, maxRetries = 3) => {
-      const delays = [1000, 2000, 4000];
-      for (let i = 0; i < maxRetries; i++) {
-        try {
-          const res = await fetch(url, options);
-          if (res.ok) return res;
-
-          // Improved error logging
-          const errorData = await res.json().catch(() => ({}));
-          console.error("Gemini API Error Detail:", errorData);
-          const errorMessage = errorData.error?.message || `API Error: ${res.status}`;
-
-          if (res.status === 429 || errorMessage.includes('Quota exceeded')) {
-             const match = errorMessage.match(/Please retry in ([\d\.]+)s/);
-             if (match) {
-               const seconds = parseFloat(match[1]);
-               setCooldowns(prev => ({
-                 ...prev,
-                 [selectedModel]: Date.now() + (seconds * 1000)
-               }));
-             }
-             throw new Error(errorMessage);
-          }
-
-          if (i === maxRetries - 1) throw new Error(errorMessage);
-        } catch (err) {
-          if (err.message && (err.message.includes('Quota exceeded') || err.message.includes('429'))) throw err;
-          if (i === maxRetries - 1) throw err;
-        }
-        await new Promise(resolve => setTimeout(resolve, delays[i]));
-      }
-    };
+${jobText.trim() ? `TARGET JOB DESCRIPTION (for context):\n${jobText}\n` : ''}
+CURRENT RESUME:
+${resumeText}`;
 
     try {
-      const response = await fetchWithRetry(
-        `https://generativelanguage.googleapis.com/v1beta/models/${selectedModel}:generateContent?key=${apiKey}`,
-        {
-          method: 'POST',
-          headers: { 'Content-Type': 'application/json' },
-          body: JSON.stringify(payload)
-        }
-      );
+      const data = await callGemini({
+        model: selectedModel,
+        payload: { contents: [{ parts: [{ text: prompt }] }] },
+        onCooldown: handleCooldown
+      });
 
-      const data = await response.json();
-      let resultText = data.candidates?.[0]?.content?.parts?.[0]?.text;
+      let updated = data?.candidates?.[0]?.content?.parts?.[0]?.text;
+      if (!updated) throw new Error('Invalid response from Gemini.');
 
-      if (!resultText) throw new Error("Invalid response from AI");
+      updated = updated
+        .replace(/^```[a-z]*\n/i, '')
+        .replace(/```$/i, '')
+        .trim();
 
-      // Strip markdown codeblock backticks if Gemini added them
-      resultText = resultText.replace(/^```[a-z]*\n/i, '').replace(/```$/i, '').trim();
-
-      setResumeText(resultText);
+      setPreviousResume(resumeText);
+      setResumeText(updated);
       setRewritePrompt('');
-      setShowRewriteUi(false);
-      setResumeMode('preview'); // Automatically switch to preview to see the magic!
+      setResumeMode('diff');
+      setSelectedMissingKeywords([]);
+      showToast('Resume updated — review changes in Diff view');
     } catch (err) {
-      console.error(err);
-      if (err.message && err.message.includes("Quota exceeded")) {
-        setError("API Rate Limit Reached! Please wait 60 seconds and try again.");
+      const msg = err?.message || 'Failed to rewrite resume.';
+      if (msg.startsWith('RATE_LIMIT:')) {
+        setError('Rate limit reached. Switch to Flash-Lite or wait a few seconds.');
       } else {
-        setError("An error occurred while rewriting with Gemini AI. Please try again.");
+        setError(msg.replace(/^(NO_API_KEY:|AUTH_ERROR:)\s*/, ''));
       }
     } finally {
       setIsRewriting(false);
     }
   };
 
-  const sendChatMessage = async (e) => {
-    if (e) e.preventDefault();
-    if (!chatInput.trim() || isChatting) return;
+  const handleToggleMissingKeyword = (kw) => {
+    setSelectedMissingKeywords((prev) =>
+      prev.includes(kw) ? prev.filter((item) => item !== kw) : [...prev, kw]
+    );
+  };
 
-    const apiKey = import.meta.env.VITE_GEMINI_API_KEY;
-    if (!apiKey || apiKey === "your_actual_key_here") {
-      setChatMessages(prev => [...prev, { role: 'model', text: 'Error: Missing API Key.' }]);
-      return;
-    }
+  const handleWeaveSelectedKeywords = () => {
+    if (selectedMissingKeywords.length === 0) return;
+    handleRewrite(
+      `Naturally incorporate these target keywords into the Skills section and relevant Experience bullets where they make truthful technical sense: ${selectedMissingKeywords.join(', ')}.`
+    );
+  };
 
-    const userText = chatInput.trim();
-    setChatInput('');
-    setChatMessages(prev => [...prev, { role: 'user', text: userText }]);
+  const handleUndoRewrite = () => {
+    if (previousResume === null) return;
+    setResumeText(previousResume);
+    setPreviousResume(null);
+    setResumeMode('edit');
+    showToast('Reverted to previous version');
+  };
+
+  const handleAcceptDiff = () => {
+    setPreviousResume(null);
+    setResumeMode('preview');
+    showToast('Changes kept — re-run Analyze to see your new score');
+  };
+
+  const handleSendChat = async (overrideMessage) => {
+    const userText = (typeof overrideMessage === 'string' ? overrideMessage : chatInput).trim();
+    if (!userText || isChatting || !canUseAi) return;
+
+    if (typeof overrideMessage !== 'string') setChatInput('');
+    setChatMessages((prev) => [...prev, { role: 'user', text: userText }]);
     setIsChatting(true);
 
     try {
-      const history = chatMessages.map(msg => ({
-        role: msg.role,
-        parts: [{ text: msg.text }]
+      const history = chatMessages.map((m) => ({
+        role: m.role,
+        parts: [{ text: m.text }]
       }));
 
       const payload = {
         systemInstruction: {
           parts: [
             {
-              text: `You are an expert ATS and technical recruiter assistant. 
+              text: `You are ResumeGenie, an expert ATS strategist and technical recruiter.
 Context:
 --- RESUME ---
-${resumeFile ? "RESUME IS ATTACHED AS PDF DOCUMENT." : resumeText}
+${resumeFile ? 'RESUME IS ATTACHED AS A PDF DOCUMENT.' : resumeText}
 
 --- JOB DESCRIPTION ---
 ${jobText}
 
---- MATCH RESULTS ---
-Score: ${results?.score || 0}/100
-Advice: ${results?.advice || ''}
+--- LATEST MATCH ANALYSIS ---
+Score: ${results?.score ?? 0}/100
+Summary: ${results?.advice || ''}
 Matched Keywords: ${results?.matched?.join(', ') || 'None'}
 Missing Keywords: ${results?.missing?.join(', ') || 'None'}
 
-Answer the user's questions strictly based on this context. Be helpful, concise, and professional.`
+Give concise, practical, specific advice grounded strictly in the resume and job description. Format clearly with markdown bullets and bold highlights when helpful.`
             },
-            ...(resumeFile ? [{ inlineData: { mimeType: resumeFile.mimeType, data: resumeFile.base64 } }] : [])
+            ...(resumeFile
+              ? [{ inlineData: { mimeType: resumeFile.mimeType, data: resumeFile.base64 } }]
+              : [])
           ]
         },
-        contents: [
-          ...history,
-          { role: 'user', parts: [{ text: userText }] }
-        ]
+        contents: [...history, { role: 'user', parts: [{ text: userText }] }]
       };
 
-      const res = await fetch(`https://generativelanguage.googleapis.com/v1beta/models/${selectedModel}:generateContent?key=${apiKey}`, {
-        method: 'POST',
-        headers: { 'Content-Type': 'application/json' },
-        body: JSON.stringify(payload)
+      const data = await callGemini({
+        model: selectedModel,
+        payload,
+        onCooldown: handleCooldown
       });
 
-      const data = await res.json();
-      if (!res.ok) throw new Error(data.error?.message || 'Chat API Error');
-
-      const reply = data.candidates?.[0]?.content?.parts?.[0]?.text || "I couldn't process that.";
-      setChatMessages(prev => [...prev, { role: 'model', text: reply }]);
+      const reply =
+        data?.candidates?.[0]?.content?.parts?.[0]?.text ||
+        "I couldn't generate a response. Please try again.";
+      setChatMessages((prev) => [...prev, { role: 'model', text: reply }]);
     } catch (err) {
-      console.error(err);
-      setChatMessages(prev => [...prev, { role: 'model', text: `Error: ${err.message}` }]);
+      setChatMessages((prev) => [
+        ...prev,
+        {
+          role: 'model',
+          text: `**Error:** ${err?.message?.replace(/^(NO_API_KEY:|AUTH_ERROR:|RATE_LIMIT:)\s*/, '') || 'Chat request failed.'}`
+        }
+      ]);
     } finally {
       setIsChatting(false);
     }
   };
 
-  const getScoreColor = (score) => {
-    if (score >= 80) return 'text-emerald-400';
-    if (score >= 50) return 'text-amber-400';
-    return 'text-rose-400';
-  };
-
-  const getBgColor = (score) => {
-    if (score >= 80) return 'bg-emerald-500/10';
-    if (score >= 50) return 'bg-amber-500/10';
-    return 'bg-rose-500/10';
-  };
-
-  const getBorderColor = (score) => {
-    if (score >= 80) return 'border-emerald-500/20';
-    if (score >= 50) return 'border-amber-500/20';
-    return 'border-rose-500/20';
-  };
+  const canAnalyze = Boolean((resumeText.trim() || resumeFile) && jobText.trim());
 
   return (
-    <div className="min-h-screen bg-slate-950 text-slate-200 selection:bg-indigo-500/30 selection:text-indigo-200 p-4 md:p-8">
-      <div className="max-w-7xl mx-auto space-y-6">
+    <div className="min-h-screen bg-zinc-950 ambient-bg text-zinc-100 flex flex-col">
+      <Header
+        selectedModel={selectedModel}
+        onSelectModel={setSelectedModel}
+        cooldowns={cooldowns}
+        now={now}
+        aiStatus={aiStatus}
+        onOpenSettings={() => setSettingsOpen(true)}
+        onLoadExample={loadExample}
+        onClearAll={clearAll}
+      />
 
-        {/* Header */}
-        <header className="flex flex-col md:flex-row md:items-center justify-between gap-4 pb-6 border-b border-slate-800/50">
-          <div>
-            <h1 className="text-3xl font-bold tracking-tight text-slate-100 flex items-center gap-2">
-              Resume Genie
-            </h1>
-            <p className="text-slate-400 mt-1 max-w-2xl">
-              Optimize your resume for applicant tracking systems. Paste your plain text or LaTeX code for your resume and the job description below.<br /><br />
-              You can also get this section rewritten for the provided job description by clicking the "Rewrite with AI section" or manually editing the section.
-            </p>
-          </div>
-          <div className="flex items-center gap-3">
-            <div className="relative">
-              <button 
-                onClick={() => setIsDropdownOpen(!isDropdownOpen)}
-                className="px-4 py-2 text-sm font-medium text-slate-200 bg-slate-900 border border-slate-700 hover:border-slate-600 rounded-lg transition-colors flex items-center gap-2"
-              >
-                {models.find(m => m.id === selectedModel)?.label}
-                <ChevronDown className={`w-4 h-4 text-slate-500 transition-transform ${isDropdownOpen ? 'rotate-180' : ''}`} />
-              </button>
-              
-              {isDropdownOpen && (
-                <>
-                  <div className="fixed inset-0 z-10" onClick={() => setIsDropdownOpen(false)}></div>
-                  <div className="absolute right-0 mt-2 w-[280px] bg-[#1e1e24] border border-slate-700/80 rounded-2xl shadow-xl overflow-hidden z-20 pb-2 pt-1.5 animate-in fade-in zoom-in-95 duration-200">
-                    <div className="px-4 py-2 text-[11px] font-semibold text-slate-400 uppercase tracking-wider">Model</div>
-                    {models.map(model => {
-                       const cd = cooldowns[model.id];
-                       const isOnCooldown = cd > now;
-                       const secondsLeft = Math.ceil((cd - now) / 1000);
-                       
-                       return (
-                         <button
-                           key={model.id}
-                           disabled={isOnCooldown}
-                           onClick={() => {
-                             setSelectedModel(model.id);
-                             setIsDropdownOpen(false);
-                           }}
-                           className={`w-full text-left px-3 py-2.5 flex items-center justify-between text-sm transition-colors border ${selectedModel === model.id ? 'border-indigo-500/50 bg-indigo-500/10 mx-2 my-1 rounded-lg w-[calc(100%-16px)]' : 'border-transparent hover:bg-slate-800 mx-0 rounded-none'} ${isOnCooldown ? 'opacity-50 cursor-not-allowed' : 'cursor-pointer'}`}
-                         >
-                           <span className={`font-medium ${selectedModel === model.id ? 'text-indigo-300' : 'text-slate-200'}`}>
-                             {model.label}
-                           </span>
-                           {isOnCooldown ? (
-                             <span className="flex items-center gap-1 text-[10px] text-rose-400 font-medium bg-rose-500/10 px-2 py-0.5 rounded-full">
-                               <Clock className="w-3 h-3" />
-                               {secondsLeft}s
-                             </span>
-                           ) : (
-                             <span className="text-[10px] font-medium bg-slate-800 text-slate-400 px-2 py-0.5 rounded-full">{model.tag}</span>
-                           )}
-                         </button>
-                       );
-                    })}
-                  </div>
-                </>
-              )}
-            </div>
-            <button
-              onClick={loadExample}
-              className="px-4 py-2 text-sm font-medium text-indigo-400 bg-indigo-500/10 rounded-lg hover:bg-indigo-500/20 transition-colors flex items-center"
-            >
-              Try Example
-            </button>
-            <button
-              onClick={clearAll}
-              className="px-4 py-2 text-sm font-medium text-slate-300 bg-slate-800 rounded-lg hover:bg-slate-700 transition-colors flex items-center"
-            >
-              Clear
-            </button>
-          </div>
-        </header>
+      <main className="flex-1 max-w-[1440px] w-full mx-auto px-4 sm:px-6 lg:px-8 py-6">
+        <div className="grid grid-cols-1 lg:grid-cols-12 gap-6 items-start">
+          {/* Left Workspace */}
+          <div className="lg:col-span-7 space-y-5">
+            <ResumePanel
+              resumeText={resumeText}
+              setResumeText={setResumeText}
+              resumeFile={resumeFile}
+              setResumeFile={setResumeFile}
+              resumeMode={resumeMode}
+              setResumeMode={setResumeMode}
+              previousResume={previousResume}
+              onUndoRewrite={handleUndoRewrite}
+              onAcceptDiff={handleAcceptDiff}
+              rewritePrompt={rewritePrompt}
+              setRewritePrompt={setRewritePrompt}
+              isRewriting={isRewriting}
+              onRewrite={handleRewrite}
+              selectedMissingKeywords={selectedMissingKeywords}
+              onRemoveSelectedKeyword={handleToggleMissingKeyword}
+              onWeaveSelectedKeywords={handleWeaveSelectedKeywords}
+              onNotify={showToast}
+              onError={setError}
+            />
 
-        <main className="grid grid-cols-1 lg:grid-cols-12 gap-6">
+            <JobPanel
+              jobUrl={jobUrl}
+              setJobUrl={setJobUrl}
+              jobText={jobText}
+              setJobText={setJobText}
+              jobMeta={jobMeta}
+              isScraping={isScraping}
+              onFetchUrl={handleFetchJobUrl}
+            />
 
-          {/* Input Section (Left Side) */}
-          <div className="lg:col-span-7 space-y-6 flex flex-col">
-
-            {/* Resume Input */}
-            <div className="flex-1 bg-slate-900 rounded-xl shadow-sm border border-slate-800 overflow-hidden flex flex-col min-h-[400px]">
-              <div className="bg-slate-950/50 px-4 py-3 border-b border-slate-800 flex flex-col sm:flex-row sm:items-center justify-between">
-                <div className="flex items-center gap-2">
-                  <h2 className="font-semibold text-slate-200">Your Resume</h2>
-                </div>
-
-                {/* View Toggle */}
-                <div className="flex flex-wrap sm:flex-nowrap bg-slate-950 p-1 rounded-lg gap-1 mt-2 sm:mt-0">
-                  <label className="flex items-center px-3 py-1.5 text-xs font-medium rounded-md transition-all text-emerald-400/80 animate-pulse hover:text-emerald-300 cursor-pointer">
-                    Upload PDF
-                    <input type="file" accept="application/pdf" className="hidden" onChange={handleFileUpload} />
-                  </label>
-                  <button
-                    onClick={() => { setResumeMode('edit'); setResumeFile(null); }}
-                    className={`flex items-center px-3 py-1.5 text-xs font-medium rounded-md transition-all ${resumeMode === 'edit' ? 'bg-slate-800 text-indigo-400 shadow-sm' : 'text-slate-500 hover:text-slate-300'
-                      }`}
-                  >
-                    Source
-                  </button>
-                  <button
-                    onClick={() => { setResumeMode('preview'); setResumeFile(null); }}
-                    className={`flex items-center px-3 py-1.5 text-xs font-medium rounded-md transition-all ${resumeMode === 'preview' ? 'bg-slate-800 text-indigo-400 shadow-sm' : 'text-slate-500 hover:text-slate-300'
-                      }`}
-                  >
-                    Preview
-                  </button>
-                </div>
-              </div>
-
-              {resumeMode === 'pdf' && resumeFile ? (
-                <div className="w-full flex-1 p-6 flex flex-col items-center justify-center bg-slate-900/50">
-                  <div className="w-16 h-16 bg-indigo-500/10 rounded-full flex items-center justify-center mb-4">
-                     <span className="text-indigo-400 text-xl font-bold">PDF</span>
-                  </div>
-                  <p className="text-slate-200 font-medium mb-1">{resumeFile.name}</p>
-                  <p className="text-slate-500 text-sm mb-6">Ready to analyze with Gemini Flash</p>
-                  <button onClick={() => { setResumeMode('edit'); setResumeFile(null); }} className="px-4 py-2 bg-slate-800 text-slate-300 rounded-lg hover:bg-slate-700 text-sm font-medium transition-colors">
-                    Remove PDF
-                  </button>
-                </div>
-              ) : resumeMode === 'edit' ? (
-                <textarea
-                  value={resumeText}
-                  onChange={(e) => setResumeText(e.target.value)}
-                  placeholder="Paste your LaTeX or plain text resume here..."
-                  className="w-full flex-1 p-4 resize-none bg-transparent focus:outline-none focus:ring-2 focus:ring-inset focus:ring-indigo-500 text-sm leading-relaxed text-slate-300"
-                  spellCheck="false"
-                />
-              ) : (
-                <div
-                  className="w-full flex-1 p-6 overflow-y-auto bg-slate-900"
-                  dangerouslySetInnerHTML={{ __html: renderLatex(resumeText) }}
-                />
-              )}
-
-              {/* AI Rewrite Toolbar */}
-              {(!resumeFile) && (
-                <div className="bg-indigo-500/5 border-t border-slate-800 px-4 py-3">
-                {showRewriteUi ? (
-                  <div className="flex flex-col sm:flex-row items-center gap-2">
-                    <input
-                      type="text"
-                      value={rewritePrompt}
-                      onChange={(e) => setRewritePrompt(e.target.value)}
-                      placeholder="e.g., Rewrite the EXPERIENCE section to sound more senior..."
-                      className="w-full sm:flex-1 px-3 py-2 text-sm border border-indigo-500/20 rounded-lg focus:outline-none focus:ring-2 focus:ring-indigo-500 bg-slate-950 text-slate-300 placeholder-slate-600"
-                      disabled={isRewriting}
-                      onKeyDown={(e) => e.key === 'Enter' && rewriteResume()}
-                    />
-                    <div className="flex w-full sm:w-auto gap-2">
-                      <button
-                        onClick={rewriteResume}
-                        disabled={isRewriting || !rewritePrompt.trim()}
-                        className="flex-1 sm:flex-none px-4 py-2 bg-indigo-600 text-white text-sm font-medium rounded-lg hover:bg-indigo-500 disabled:opacity-50 flex items-center justify-center shadow-sm whitespace-nowrap"
-                      >
-                        {isRewriting ? "Rewriting..." : "Rewrite"}
-                      </button>
-                      <button
-                        onClick={() => setShowRewriteUi(false)}
-                        className="px-2 py-2 text-sm font-medium text-slate-500 hover:text-rose-400 transition-colors shrink-0"
-                        disabled={isRewriting}
-                      >
-                        Close
-                      </button>
-                    </div>
-                  </div>
-                ) : (
-                  <button
-                    onClick={() => setShowRewriteUi(true)}
-                    className="text-sm font-medium text-indigo-400 hover:text-indigo-300 flex items-center w-full justify-center"
-                  >
-                    Rewrite resume sections with AI
-                  </button>
-                )}
-              </div>
-              )}
-            </div>
-
-            {/* Job Description Input */}
-            <div className="flex-1 bg-slate-900 rounded-xl shadow-sm border border-slate-800 overflow-hidden flex flex-col min-h-[300px]">
-              <div className="bg-slate-950/50 px-4 py-3 border-b border-slate-800 flex flex-col gap-3">
-                <div className="flex items-center gap-2">
-                  <h2 className="font-semibold text-slate-200">Job Description</h2>
-                </div>
-                <div className="flex flex-col sm:flex-row gap-2">
-                  <input
-                    type="url"
-                    value={jobUrl}
-                    onChange={(e) => setJobUrl(e.target.value)}
-                    placeholder="https://example.com/job-posting"
-                    className="flex-1 px-3 py-2 text-sm bg-slate-950 border border-slate-800 rounded-lg focus:outline-none focus:ring-2 focus:ring-indigo-500 text-slate-300 placeholder-slate-600"
-                    disabled={isScraping}
-                  />
-                  <button
-                    onClick={fetchJobFromUrl}
-                    disabled={isScraping || !jobUrl.trim()}
-                    className="px-4 py-2 bg-indigo-600 hover:bg-indigo-500 disabled:opacity-50 text-white text-sm font-medium rounded-lg transition-colors flex items-center justify-center whitespace-nowrap shadow-sm"
-                  >
-                    {isScraping ? "Fetching..." : "Fetch Job Data"}
-                  </button>
-                </div>
-              </div>
-              <textarea
-                value={jobText}
-                onChange={(e) => setJobText(e.target.value)}
-                placeholder="Paste the job description here, or fetch from a URL above..."
-                className="w-full flex-1 p-4 resize-none bg-transparent focus:outline-none focus:ring-2 focus:ring-inset focus:ring-indigo-500 text-sm leading-relaxed text-slate-300"
-                spellCheck="false"
-              />
-            </div>
-
+            {/* Primary CTA */}
             <div className="space-y-3">
               <button
-                onClick={analyzeMatch}
-                disabled={isAnalyzing || (!resumeText.trim() && !resumeFile) || !jobText.trim()}
-                className={`w-full py-4 rounded-xl font-semibold text-lg flex items-center justify-center transition-all shadow-sm
-                  ${isAnalyzing
-                    ? 'bg-indigo-500/50 text-white cursor-not-allowed'
-                    : (!resumeText.trim() && !resumeFile) || !jobText.trim()
-                      ? 'bg-slate-800 text-slate-500 cursor-not-allowed'
-                      : 'bg-indigo-600 hover:bg-indigo-500 text-white hover:shadow-md'
-                  }`}
+                type="button"
+                onClick={handleAnalyze}
+                disabled={isAnalyzing || !canAnalyze}
+                className={`w-full py-3.5 px-6 rounded-xl font-display font-semibold text-sm flex items-center justify-center gap-2 transition-all ${
+                  isAnalyzing
+                    ? 'bg-indigo-600/60 text-white cursor-wait'
+                    : !canAnalyze
+                      ? 'bg-zinc-900 border border-zinc-800 text-zinc-500 cursor-not-allowed'
+                      : 'bg-gradient-to-r from-indigo-600 via-violet-600 to-indigo-600 hover:brightness-110 text-white shadow-lg shadow-indigo-500/20'
+                }`}
               >
-                {isAnalyzing ? "Analyzing with AI..." : "Analyze with Gemini AI"}
+                {isAnalyzing ? (
+                  <>
+                    <RefreshCw className="w-4 h-4 animate-spin" />
+                    <span>Analyzing Resume &amp; Job Alignment...</span>
+                  </>
+                ) : (
+                  <>
+                    <Sparkles className="w-4 h-4" />
+                    <span>
+                      {results
+                        ? canUseAi
+                          ? 'Re-Analyze Match with Gemini'
+                          : 'Re-Analyze Match (Local ATS)'
+                        : canUseAi
+                          ? 'Analyze Match with Gemini AI'
+                          : 'Analyze Match (Instant Local ATS)'}
+                    </span>
+                  </>
+                )}
               </button>
 
               {error && (
-                <div className="p-3 bg-rose-500/10 border border-rose-500/20 text-rose-400 text-sm rounded-lg flex items-center gap-2">
-                  <AlertTriangle className="w-5 h-5 shrink-0" />
-                  {error}
+                <div className="p-3.5 rounded-xl bg-rose-500/10 border border-rose-500/25 text-rose-300 text-xs flex items-start gap-2.5">
+                  <AlertTriangle className="w-4 h-4 shrink-0 mt-0.5 text-rose-400" />
+                  <span className="leading-relaxed">{error}</span>
                 </div>
               )}
             </div>
           </div>
 
-          {/* Results Section (Right Side) */}
-          <div className="lg:col-span-5 h-full">
-            <h2 className="font-bold text-slate-200 mb-2">Results</h2>
-            <div className={`bg-slate-900 rounded-xl shadow-sm border border-slate-800 h-full p-6 flex flex-col ${!results && !isAnalyzing ? 'justify-center items-center text-center' : ''}`}>
-
-              {!results && !isAnalyzing && (
-                <div className="text-slate-500 flex flex-col items-center max-w-sm mx-auto">
-                  <h3 className="text-lg font-medium text-slate-200 mb-2">Ready to Analyze</h3>
-                  <p className="text-sm">Paste your resume and the job description on the left, then click "Analyze Match" to see how well you fit the role. The system is using Gemini 2.5 Flash to scan your resume and how closely your resume aligns with the job description</p>
-                </div>
-              )}
-
-              {isAnalyzing && (
-                <div className="flex-1 flex flex-col items-center justify-center text-indigo-400 animate-pulse">
-                  <RefreshCw className="w-12 h-12 animate-spin mb-4" />
-                  <p className="font-medium">Extracting keywords & comparing...</p>
-                </div>
-              )}
-
-              {results && !isAnalyzing && (
-                <div className="space-y-8 animate-in fade-in duration-500">
-
-                  {!results.isJobDescription ? (
-                    <div className="flex flex-col items-center justify-center text-center p-8 bg-rose-500/10 border border-rose-500/20 rounded-xl">
-                      <AlertTriangle className="w-12 h-12 text-rose-500 mb-4" />
-                      <h3 className="text-xl font-bold text-rose-400 mb-2">Not a job, sorry</h3>
-                      <p className="text-slate-300 text-sm">
-                        The provided text does not appear to be a job description. Please provide a valid job description to get compatibility insights.
-                      </p>
-                    </div>
-                  ) : (
-                    <>
-                      {/* Score Ring */}
-                      <div className="flex flex-col items-center pt-2">
-                    <div className="relative w-40 h-40">
-                      <svg viewBox="0 0 36 36" className="w-full h-full transform -rotate-90">
-                        <path
-                          className="text-slate-800"
-                          d="M18 2.0845 a 15.9155 15.9155 0 0 1 0 31.831 a 15.9155 15.9155 0 0 1 0 -31.831"
-                          fill="none"
-                          stroke="currentColor"
-                          strokeWidth="3"
-                        />
-                        <path
-                          className={`${getScoreColor(results.score)} transition-all duration-1000 ease-out`}
-                          strokeDasharray={`${results.score}, 100`}
-                          d="M18 2.0845 a 15.9155 15.9155 0 0 1 0 31.831 a 15.9155 15.9155 0 0 1 0 -31.831"
-                          fill="none"
-                          stroke="currentColor"
-                          strokeWidth="3"
-                          strokeLinecap="round"
-                        />
-                      </svg>
-                      <div className="absolute inset-0 flex flex-col items-center justify-center">
-                        <span className={`text-4xl font-bold tracking-tight ${getScoreColor(results.score)}`}>
-                          {results.score}%
-                        </span>
-                        <span className="text-xs font-medium text-slate-500 uppercase tracking-wider mt-1">Match Rate</span>
-                      </div>
-                    </div>
-                  </div>
-
-                  {/* Summary / Advice box */}
-                  <div className={`p-4 rounded-xl border ${getBgColor(results.score)} ${getBorderColor(results.score)} flex gap-3`}>
-                    <Lightbulb className={`w-6 h-6 shrink-0 ${getScoreColor(results.score)}`} />
-                    <div>
-                      <h4 className={`font-semibold text-sm ${getScoreColor(results.score)}`}>
-                        {results.score >= 80 ? 'Excellent Match!' : results.score >= 50 ? 'Good Potential' : 'Needs Optimization'}
-                      </h4>
-                      <p className="text-sm text-slate-300 mt-1">
-                        {results.advice}
-                      </p>
-                    </div>
-                  </div>
-
-                  <div className="grid grid-cols-1 gap-6">
-                    {/* Missing Keywords (Show first because it's actionable) */}
-                    <div>
-                      <div className="flex items-center gap-2 mb-3">
-                        <AlertTriangle className="w-5 h-5 text-rose-500" />
-                        <h3 className="font-semibold text-slate-200">Missing Keywords ({results.missing.length})</h3>
-                      </div>
-                      <div className="flex flex-wrap gap-2">
-                        {results.missing.length > 0 ? (
-                          results.missing.map((word, i) => (
-                            <span key={i} className="px-3 py-1 bg-rose-500/10 text-rose-400 border border-rose-500/20 rounded-full text-sm font-medium flex items-center gap-1">
-                              <XCircle className="w-3 h-3" />
-                              {word}
-                            </span>
-                          ))
-                        ) : (
-                          <p className="text-sm text-slate-400 italic">No major keywords missing! Great job.</p>
-                        )}
-                      </div>
-                    </div>
-
-                    {/* Matched Keywords */}
-                    <div className="pt-4 border-t border-slate-800/50">
-                      <div className="flex items-center gap-2 mb-3">
-                        <CheckCircle className="w-5 h-5 text-emerald-500" />
-                        <h3 className="font-semibold text-slate-200">Matched Keywords ({results.matched.length})</h3>
-                      </div>
-                      <div className="flex flex-wrap gap-2">
-                        {results.matched.length > 0 ? (
-                          results.matched.map((word, i) => (
-                            <span key={i} className="px-3 py-1 bg-emerald-500/10 text-emerald-400 border border-emerald-500/20 rounded-full text-sm font-medium flex items-center gap-1">
-                              <CheckCircle className="w-3 h-3" />
-                              {word}
-                            </span>
-                          ))
-                        ) : (
-                          <p className="text-sm text-slate-400 italic">No keywords matched. Make sure to tailor your resume.</p>
-                        )}
-                      </div>
-                    </div>
-                  </div>
-                  </>
-                  )}
-
-                  {/* Gemini Chat Section */}
-                  <div className="pt-6 border-t border-slate-800/50 mt-6">
-                    <div className="flex items-center gap-2 mb-4">
-                      <h3 className="font-semibold text-slate-200">Refine for this position with Gemini</h3>
-                    </div>
-
-                    <div className="bg-slate-950/30 border border-slate-800 rounded-xl flex flex-col h-[350px]">
-                      {/* Messages */}
-                      <div className="flex-1 overflow-y-auto p-4 space-y-4 flex flex-col">
-                        {chatMessages.length === 0 ? (
-                          <div className="flex-1 flex flex-col items-center justify-center text-slate-500">
-                            <Bot className="w-10 h-10 mb-3 text-slate-600" />
-                            <p className="text-sm font-medium text-slate-400">Ask a follow-up question!</p>
-                            <p className="text-xs text-center mt-1 max-w-[200px]">e.g. "How can I incorporate the missing keywords naturally?"</p>
-                          </div>
-                        ) : (
-                          chatMessages.map((msg, i) => (
-                            <div key={i} className={`flex ${msg.role === 'user' ? 'justify-end' : 'justify-start'}`}>
-                              <div className={`max-w-[85%] rounded-2xl px-4 py-2.5 text-sm whitespace-pre-wrap ${msg.role === 'user'
-                                ? 'bg-indigo-600 text-white rounded-br-sm shadow-sm'
-                                : 'bg-slate-800 border border-slate-700 text-slate-200 rounded-bl-sm shadow-sm'
-                                }`}>
-                                {msg.text}
-                              </div>
-                            </div>
-                          ))
-                        )}
-                        {isChatting && (
-                          <div className="flex justify-start">
-                            <div className="bg-slate-800 border border-slate-700 rounded-2xl rounded-bl-sm px-4 py-3 shadow-sm flex items-center gap-1.5">
-                              <div className="w-1.5 h-1.5 bg-slate-500 rounded-full animate-bounce"></div>
-                              <div className="w-1.5 h-1.5 bg-slate-500 rounded-full animate-bounce" style={{ animationDelay: '150ms' }}></div>
-                              <div className="w-1.5 h-1.5 bg-slate-500 rounded-full animate-bounce" style={{ animationDelay: '300ms' }}></div>
-                            </div>
-                          </div>
-                        )}
-                      </div>
-
-                      {/* Input */}
-                      <form onSubmit={sendChatMessage} className="p-3 bg-slate-900 border-t border-slate-800 rounded-b-xl flex gap-2">
-                        <input
-                          type="text"
-                          value={chatInput}
-                          onChange={e => setChatInput(e.target.value)}
-                          placeholder="Ask Gemini for advice..."
-                          className="flex-1 px-3 py-2.5 text-sm bg-slate-950 border border-slate-800 text-slate-200 placeholder-slate-500 rounded-lg focus:outline-none focus:ring-2 focus:ring-indigo-500"
-                          disabled={isChatting}
-                        />
-                        <button
-                          type="submit"
-                          disabled={!chatInput.trim() || isChatting}
-                          className="px-4 py-2 bg-indigo-600 text-white rounded-lg hover:bg-indigo-500 disabled:opacity-50 transition-colors flex items-center justify-center shadow-sm"
-                        >
-                          <Send className="w-4 h-4" />
-                        </button>
-                      </form>
-                    </div>
-                  </div>
-
-                </div>
-              )}
-            </div>
+          {/* Right Intelligence Panel */}
+          <div className="lg:col-span-5">
+            <ResultsPanel
+              results={results}
+              previousScore={previousScore}
+              isAnalyzing={isAnalyzing}
+              selectedMissingKeywords={selectedMissingKeywords}
+              onToggleMissingKeyword={handleToggleMissingKeyword}
+              chatMessages={chatMessages}
+              chatInput={chatInput}
+              setChatInput={setChatInput}
+              isChatting={isChatting}
+              onSendChat={handleSendChat}
+              onOpenSettings={() => setSettingsOpen(true)}
+              canUseAi={canUseAi}
+              resumeFile={resumeFile}
+            />
           </div>
-        </main>
-      </div>
+        </div>
+      </main>
+
+      <SettingsModal
+        isOpen={settingsOpen}
+        onClose={() => setSettingsOpen(false)}
+        serverCapabilities={serverCapabilities}
+        onKeysUpdated={handleKeysUpdated}
+      />
+
+      {/* Toast Notification */}
+      {toast && (
+        <div className="fixed bottom-5 right-5 z-50 flex items-center gap-2 px-4 py-2.5 rounded-xl bg-zinc-900 border border-zinc-700/80 text-zinc-100 text-xs font-medium shadow-2xl shadow-black/60">
+          <CheckCircle2 className="w-4 h-4 text-emerald-400 shrink-0" />
+          <span>{toast}</span>
+        </div>
+      )}
     </div>
   );
 }
