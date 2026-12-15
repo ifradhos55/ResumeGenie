@@ -1,26 +1,19 @@
-# ResumeGenie v2 — AI ATS Compliance & Resume Tailoring
+# ResumeGenie — Multi-Market AI ATS Compliance & Job-Search Studio
 
-ResumeGenie is a modern ATS compliance, keyword gap analysis, and resume tailoring studio built with React, Vite, Tailwind CSS, and Vercel Serverless Functions.
+ResumeGenie is a modern, multi-market ATS compliance, resume tailoring, cover-letter generation, and application tracking studio built with React, Vite, Tailwind CSS, and Vercel Serverless Functions.
+
+- **Live Web App:** https://resumegenie-three.vercel.app
+- **Run Inside Claude Code / Cursor / Codex (Agensi Skill):** https://www.agensi.io/skills/resumegenie-ats-compliance-resume-tailoring
 
 ## Key Features
 
-- **Zero-Friction Usability:** Works immediately in **Instant Local ATS Mode** with no API key required, or connect **Google Gemini** (via server-side `GEMINI_API_KEY` on Vercel or Bring-Your-Own-Key in the in-app Settings modal) for deep semantic scoring, native PDF analysis, AI rewrites, and interactive coaching.
-- **Multi-Format Resume Workspace:** Drag-and-drop or paste **LaTeX (`.tex`)**, **Plain Text / Markdown**, or **PDF** resumes. Includes an upgraded XSS-safe LaTeX live preview, one-click Copy, Download (`.tex`/`.txt`), and Print-to-PDF export.
-- **Actionable Keyword Queue & AI Diff View:** Click any missing keyword in the ATS dashboard to queue it, then weave selected keywords into your resume with one click. Every AI rewrite opens a line-by-line **Diff** view so you can keep or revert changes safely.
-- **Built-in Job URL Importer:** Server-side `/api/fetch-job` extracts structured `JobPosting` JSON-LD and clean HTML text out of the box (with optional Firecrawl support for JS-rendered career boards).
-- **Refinement Coach Chat:** Persistent, markdown-rendered Gemini chat grounded in your resume, job description, and latest match analysis, complete with one-click starter prompts.
-- **Auto-Saved Drafts:** Resume, job description, and URL drafts persist automatically in `localStorage`.
-
-## Local Development
-
-```bash
-npm install
-npm run dev
-```
-
-Copy `.env.example` to `.env` if you want to supply default keys locally, or enter your Gemini API key directly in the in-app **Settings** modal.
-
-## Deploying to Vercel
-
-1. Push the repository and deploy with `vercel --prod` (or connect the GitHub repo in Vercel).
-2. *(Optional, recommended)* Add `GEMINI_API_KEY` (and optionally `FIRECRAWL_API_KEY`) in **Vercel Project Settings → Environment Variables**. Keys stay server-side inside `/api/gemini` and `/api/fetch-job` and are never exposed in the client bundle.
+- **Multi-Market Job Modes:** Switch effortlessly between **Global / Regular Jobs**, **United States (US)**, **Canada — Regular**, **Canada — IRCC NOC 2021 TEER 0–3 Only**, **India Jobs**, **UK & Europe**, and **Remote / International** — plus Role Track and Seniority filters.
+- **Battle-Tested ATS Guardrails:**
+  - **Double-Tap Skill Verification:** Detects skills listed in `Skills` that aren't backed by a real `Experience` or `Projects` bullet.
+  - **Proficiency-Label & Passive-Verb Blocker:** Catches weak phrases like `"Familiar with"`, `"Beginner"`, and `"Responsible for"`.
+  - **LaTeX ATS Unicode Check:** Verifies `\input{glyphtounicode}` and `\pdfgentounicode=1` so ATS parsers don't garble ligatures.
+  - **Knockout & Trap Detector:** Flags evergreen talent pools, commission-only/scam indicators, seniority mismatches, TEER 4/5 traps (in Canada TEER mode), and regional work-authorization/notice-period clauses.
+- **Zero-Fluff Cover Letter Studio:** One-click 200–300 word tailored cover letters that mirror exact JD requirements tied to verified resume evidence — with zero self-disqualifying disclaimers, plus Copy, Download (`.txt`), and Print-to-PDF.
+- **Application Tracker & Rejection Post-Mortem:** Built-in local tracker with automatic **duplicate URL/role warnings**, **per-company application cap heads-up**, **rejection pattern analytics**, and **CSV export**.
+- **Actionable Keyword Queue & Line-by-Line Diff View:** Click any missing keyword to queue it for 1-click AI weaving, review every edit in a clean Diff view (`Keep Changes` / `Revert`), and track your score delta across iterations.
+- **Zero-Friction Usability:** Works immediately in **Instant Local ATS Mode** or with **Google Gemini** (via server-side `GEMINI_API_KEY` on Vercel or BYOK in Settings) and built-in server-side `/api/fetch-job` URL importing.

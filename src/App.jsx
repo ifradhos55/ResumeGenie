@@ -1,11 +1,13 @@
 import React, { useState, useEffect, useCallback } from 'react';
 import { Sparkles, AlertTriangle, RefreshCw, CheckCircle2 } from 'lucide-react';
 import Header from './components/Header';
+import MarketBar from './components/MarketBar';
 import SettingsModal from './components/SettingsModal';
+import TrackerModal from './components/TrackerModal';
 import ResumePanel from './components/ResumePanel';
 import JobPanel from './components/JobPanel';
 import ResultsPanel from './components/ResultsPanel';
-import { MOCK_RESUME, MOCK_JOB } from './lib/constants';
+import { MOCK_RESUME, MOCK_JOB, MARKET_MODES, ROLE_TRACKS, SENIORITY_LEVELS } from './lib/constants';
 import {
   callGemini,
   checkServerCapabilities,
@@ -13,18 +15,27 @@ import {
   getEffectiveClientGeminiKey
 } from './lib/api';
 import { analyzeLocally } from './lib/localAts';
+import { runAtsComplianceAudit } from './lib/atsGuard';
+import {
+  loadApplications,
+  saveApplications,
+  findDuplicateApplication
+} from './lib/tracker';
 
 const DRAFT_KEYS = {
   resume: 'resumegenie_draft_resume',
   job: 'resumegenie_draft_job',
-  url: 'resumegenie_draft_url'
+  url: 'resumegenie_draft_url',
+  market: 'resumegenie_market_mode',
+  track: 'resumegenie_role_track',
+  seniority: 'resumegenie_seniority'
 };
 
-function loadDraft(key) {
+function loadDraft(key, fallback = '') {
   try {
-    return localStorage.getItem(key) || '';
+    return localStorage.getItem(key) || fallback;
   } catch {
-    return '';
+    return fallback;
   }
 }
 
@@ -33,6 +44,10 @@ export default function App() {
   const [jobText, setJobText] = useState(() => loadDraft(DRAFT_KEYS.job));
   const [jobUrl, setJobUrl] = useState(() => loadDraft(DRAFT_KEYS.url));
   const [jobMeta, setJobMeta] = useState(null);
+
+  const [marketMode, setMarketMode] = useState(() => loadDraft(DRAFT_KEYS.market, 'global'));
+  const [roleTrack, setRoleTrack] = useState(() => loadDraft(DRAFT_KEYS.track, 'auto'));
+  const [seniority, setSeniority] = useState(() => loadDraft(DRAFT_KEYS.seniority, 'any'));
 
   const [resumeMode, setResumeMode] = useState('edit'); // 'edit' | 'preview' | 'diff' | 'pdf'
   const [resumeFile, setResumeFile] = useState(null);
@@ -50,14 +65,19 @@ export default function App() {
   const [hasClientKey, setHasClientKey] = useState(() => Boolean(getEffectiveClientGeminiKey()));
   const [settingsOpen, setSettingsOpen] = useState(false);
 
+  const [applications, setApplications] = useState(() => loadApplications());
+  const [trackerOpen, setTrackerOpen] = useState(false);
+
   const [isAnalyzing, setIsAnalyzing] = useState(false);
   const [isScraping, setIsScraping] = useState(false);
   const [isRewriting, setIsRewriting] = useState(false);
+  const [isGeneratingCoverLetter, setIsGeneratingCoverLetter] = useState(false);
   const [rewritePrompt, setRewritePrompt] = useState('');
 
   const [results, setResults] = useState(null);
   const [previousScore, setPreviousScore] = useState(null);
   const [selectedMissingKeywords, setSelectedMissingKeywords] = useState([]);
+  const [coverLetter, setCoverLetter] = useState('');
 
   const [chatMessages, setChatMessages] = useState([]);
   const [chatInput, setChatInput] = useState('');
@@ -73,41 +93,31 @@ export default function App() {
     }, 2600);
   }, []);
 
-  // Refresh clock for rate-limit countdowns
   useEffect(() => {
     const interval = setInterval(() => setNow(Date.now()), 1000);
     return () => clearInterval(interval);
   }, []);
 
-  // Check server API capabilities on mount
   useEffect(() => {
     checkServerCapabilities().then(setServerCapabilities);
   }, []);
 
-  // Auto-save drafts to localStorage
   useEffect(() => {
     try {
       localStorage.setItem(DRAFT_KEYS.resume, resumeText);
-    } catch {
-      // ignore
-    }
-  }, [resumeText]);
-
-  useEffect(() => {
-    try {
       localStorage.setItem(DRAFT_KEYS.job, jobText);
+      localStorage.setItem(DRAFT_KEYS.url, jobUrl);
+      localStorage.setItem(DRAFT_KEYS.market, marketMode);
+      localStorage.setItem(DRAFT_KEYS.track, roleTrack);
+      localStorage.setItem(DRAFT_KEYS.seniority, seniority);
     } catch {
       // ignore
     }
-  }, [jobText]);
+  }, [resumeText, jobText, jobUrl, marketMode, roleTrack, seniority]);
 
   useEffect(() => {
-    try {
-      localStorage.setItem(DRAFT_KEYS.url, jobUrl);
-    } catch {
-      // ignore
-    }
-  }, [jobUrl]);
+    saveApplications(applications);
+  }, [applications]);
 
   const aiStatus = serverCapabilities.hasServerGeminiKey
     ? hasClientKey
@@ -118,6 +128,14 @@ export default function App() {
       : 'local';
 
   const canUseAi = aiStatus === 'server' || aiStatus === 'byok';
+
+  const duplicateWarning = jobUrl.trim()
+    ? findDuplicateApplication(applications, { url: jobUrl })
+    : null;
+
+  const activeMarketObj = MARKET_MODES.find((m) => m.id === marketMode) || MARKET_MODES[0];
+  const activeTrackObj = ROLE_TRACKS.find((t) => t.id === roleTrack) || ROLE_TRACKS[0];
+  const activeSeniorityObj = SENIORITY_LEVELS.find((s) => s.id === seniority) || SENIORITY_LEVELS[0];
 
   const handleKeysUpdated = () => {
     setHasClientKey(Boolean(getEffectiveClientGeminiKey()));
@@ -139,6 +157,7 @@ export default function App() {
     setResults(null);
     setPreviousScore(null);
     setSelectedMissingKeywords([]);
+    setCoverLetter('');
     setChatMessages([]);
     setError(null);
     showToast('Loaded sample LaTeX resume & Senior Frontend JD');
@@ -155,6 +174,7 @@ export default function App() {
     setResults(null);
     setPreviousScore(null);
     setSelectedMissingKeywords([]);
+    setCoverLetter('');
     setChatMessages([]);
     setChatInput('');
     setError(null);
@@ -170,7 +190,7 @@ export default function App() {
       const data = await fetchJobDescriptionFromUrl(jobUrl);
       if (data?.text) {
         setJobText(data.text);
-        setJobMeta({ title: data.title, source: data.source });
+        setJobMeta({ title: data.title, company: data.company, source: data.source });
         showToast(`Imported job description (${data.source || 'web'})`);
       } else {
         throw new Error('Could not extract job text from that URL.');
@@ -192,7 +212,14 @@ export default function App() {
     }
     setSelectedMissingKeywords([]);
 
-    // If no Gemini key is available (neither server nor BYOK), run Instant Local ATS Mode
+    const compliance = runAtsComplianceAudit({
+      resumeText,
+      jobText,
+      marketMode,
+      seniority,
+      roleTrack
+    });
+
     if (!canUseAi) {
       if (resumeFile) {
         setError(
@@ -202,17 +229,29 @@ export default function App() {
         return;
       }
       setTimeout(() => {
-        const localResult = analyzeLocally(resumeText, jobText);
+        const localResult = analyzeLocally(resumeText, jobText, {
+          marketMode,
+          seniority,
+          roleTrack
+        });
         setResults(localResult);
         setIsAnalyzing(false);
-      }, 320);
+      }, 300);
       return;
     }
 
-    const prompt = `You are an expert technical recruiter and Applicant Tracking System (ATS).
+    const prompt = `You are an expert technical recruiter and Applicant Tracking System (ATS) specialist.
+Target Market: ${activeMarketObj.label} — ${activeMarketObj.guidance}
+Target Role Track: ${activeTrackObj.label}
+Target Seniority: ${activeSeniorityObj.label}
+
 First, evaluate whether the JOB DESCRIPTION text is a genuine job posting or career role specification.
 If it is NOT a job description, set "isJobDescription" to false and set scores to 0 and arrays to [].
 If it IS a job description, set "isJobDescription" to true and perform a thorough, honest ATS analysis comparing the RESUME to the JOB DESCRIPTION.
+Apply strict ATS best practices:
+- Check the "double-tap rule": skills listed in Skills should also be proven in Experience or Projects bullets.
+- Flag weak proficiency qualifiers ("Familiar with", "Beginner") or passive phrasing ("Responsible for").
+- Apply the Target Market rules above (e.g., if Canada TEER 0-3 Only, check NOC 2021 TEER eligibility; if US/UK/EU/India/Remote, flag relevant authorization, notice-period, or location knockouts).
 
 Return strictly valid JSON with:
 - isJobDescription: boolean
@@ -224,7 +263,7 @@ Return strictly valid JSON with:
   - impact (quantified results, clarity & ATS readability)
 - matched: array of concise strings (key skills/tools/qualifications present in both)
 - missing: array of concise strings (important skills/tools/requirements in JD missing from resume, ordered by priority)
-- advice: 2-sentence executive summary of fit and main lever to improve
+- advice: 2-sentence executive summary of fit, market eligibility, and main lever to improve
 - topFixes: array of exactly 3 short, specific, actionable recommendations for the candidate
 
 ${resumeFile ? 'RESUME IS ATTACHED AS A PDF DOCUMENT.' : `RESUME:\n${resumeText}`}
@@ -289,7 +328,7 @@ ${jobText}`;
       if (!resultText) throw new Error('Empty response from Gemini.');
 
       const parsed = JSON.parse(resultText);
-      setResults({ ...parsed, mode: 'gemini' });
+      setResults({ ...parsed, compliance, mode: 'gemini' });
       setChatMessages([]);
     } catch (err) {
       const msg = err?.message || 'Analysis failed.';
@@ -322,15 +361,19 @@ ${jobText}`;
     setError(null);
 
     const prompt = `You are an expert executive resume writer and LaTeX/ATS specialist.
+Target Market: ${activeMarketObj.label}
+Target Track: ${activeTrackObj.label}
 Update the user's resume according to this instruction:
 "${cleanInstruction}"
 
-Rules:
-1. Preserve the exact format (if it is LaTeX, output valid complete LaTeX; if plain text, output clean plain text).
-2. Keep the candidate's real companies, titles, and dates intact — never fabricate employers or degrees.
-3. Return ONLY the updated resume text with no conversational commentary.
+Strict Rules:
+1. Preserve the exact format (if LaTeX, output valid complete LaTeX keeping \\input{glyphtounicode} and \\pdfgentounicode=1 if present; if plain text, output clean plain text).
+2. Keep the candidate's real companies, titles, and dates intact — never fabricate employers, degrees, or fake metrics (use [X] if a real number is needed).
+3. Enforce the double-tap rule (high-priority skills in Skills should be backed by a real Experience/Projects bullet).
+4. Never include proficiency labels ("Familiar with", "Beginner", "Basic knowledge") or passive "Responsible for" phrasing.
+5. Return ONLY the updated resume text with no conversational commentary.
 
-${jobText.trim() ? `TARGET JOB DESCRIPTION (for context):\n${jobText}\n` : ''}
+${jobText.trim() ? `TARGET JOB DESCRIPTION:\n${jobText}\n` : ''}
 CURRENT RESUME:
 ${resumeText}`;
 
@@ -367,6 +410,54 @@ ${resumeText}`;
     }
   };
 
+  const handleGenerateCoverLetter = async () => {
+    if ((!resumeText.trim() && !resumeFile) || !jobText.trim() || !canUseAi) return;
+    setIsGeneratingCoverLetter(true);
+    setError(null);
+
+    const prompt = `You are an expert career strategist writing a crisp, factual, high-converting cover letter.
+Target Market: ${activeMarketObj.label}
+
+Rules:
+1. Length: 200 to 300 words across 3 to 4 short paragraphs.
+2. Mirror 2 to 3 of the job description's exact top requirements and tie each to real, verified experience or projects from the candidate's resume.
+3. Direct, human, factual tone — NO buzzword stuffing, NO robotic filler ("I am writing to express my keen interest"), and NO em-dashes.
+4. NEVER write self-disqualifying disclaimers (never say "Although I have not used X..." or "I lack experience in Y..."). Stay 100% truthful while centering every paragraph on verified fit.
+5. Do not mention visa sponsorship.
+6. Output ONLY the clean cover letter text ready to copy or export.
+
+${resumeFile ? 'RESUME IS ATTACHED AS A PDF DOCUMENT.' : `RESUME:\n${resumeText}`}
+
+JOB DESCRIPTION:
+${jobText}`;
+
+    const parts = [{ text: prompt }];
+    if (resumeFile) {
+      parts.push({
+        inlineData: {
+          mimeType: resumeFile.mimeType,
+          data: resumeFile.base64
+        }
+      });
+    }
+
+    try {
+      const data = await callGemini({
+        model: selectedModel,
+        payload: { contents: [{ parts }] },
+        onCooldown: handleCooldown
+      });
+      const text = data?.candidates?.[0]?.content?.parts?.[0]?.text?.trim();
+      if (!text) throw new Error('Could not generate cover letter.');
+      setCoverLetter(text);
+      showToast('Tailored cover letter ready');
+    } catch (err) {
+      setError(err?.message?.replace(/^(NO_API_KEY:|AUTH_ERROR:|RATE_LIMIT:)\s*/, '') || 'Failed to generate cover letter.');
+    } finally {
+      setIsGeneratingCoverLetter(false);
+    }
+  };
+
   const handleToggleMissingKeyword = (kw) => {
     setSelectedMissingKeywords((prev) =>
       prev.includes(kw) ? prev.filter((item) => item !== kw) : [...prev, kw]
@@ -376,7 +467,7 @@ ${resumeText}`;
   const handleWeaveSelectedKeywords = () => {
     if (selectedMissingKeywords.length === 0) return;
     handleRewrite(
-      `Naturally incorporate these target keywords into the Skills section and relevant Experience bullets where they make truthful technical sense: ${selectedMissingKeywords.join(', ')}.`
+      `Naturally incorporate these target keywords into the Skills section AND prove each one in a relevant Experience or Projects bullet (double-tap rule) where truthful: ${selectedMissingKeywords.join(', ')}.`
     );
   };
 
@@ -413,6 +504,9 @@ ${resumeText}`;
           parts: [
             {
               text: `You are ResumeGenie, an expert ATS strategist and technical recruiter.
+Target Market: ${activeMarketObj.label} (${activeMarketObj.guidance})
+Target Track: ${activeTrackObj.label} | Seniority: ${activeSeniorityObj.label}
+
 Context:
 --- RESUME ---
 ${resumeFile ? 'RESUME IS ATTACHED AS A PDF DOCUMENT.' : resumeText}
@@ -426,7 +520,7 @@ Summary: ${results?.advice || ''}
 Matched Keywords: ${results?.matched?.join(', ') || 'None'}
 Missing Keywords: ${results?.missing?.join(', ') || 'None'}
 
-Give concise, practical, specific advice grounded strictly in the resume and job description. Format clearly with markdown bullets and bold highlights when helpful.`
+Give concise, practical, specific advice grounded strictly in the resume and job description. Enforce truthfulness (never invent employers/metrics) and the double-tap skill rule.`
             },
             ...(resumeFile
               ? [{ inlineData: { mimeType: resumeFile.mimeType, data: resumeFile.base64 } }]
@@ -459,7 +553,24 @@ Give concise, practical, specific advice grounded strictly in the resume and job
     }
   };
 
+  const handleAddApplication = (entry) => {
+    setApplications((prev) => [entry, ...prev]);
+    showToast(`Logged ${entry.company} — ${entry.role}`);
+  };
+
+  const handleUpdateApplication = (id, patch) => {
+    setApplications((prev) => prev.map((a) => (a.id === id ? { ...a, ...patch } : a)));
+  };
+
+  const handleDeleteApplication = (id) => {
+    setApplications((prev) => prev.filter((a) => a.id !== id));
+  };
+
   const canAnalyze = Boolean((resumeText.trim() || resumeFile) && jobText.trim());
+
+  // Best-effort role title extraction for tracker prefill
+  const inferredRole =
+    jobMeta?.title || (jobText.trim().split('\n')[0] || '').slice(0, 80);
 
   return (
     <div className="min-h-screen bg-zinc-950 ambient-bg text-zinc-100 flex flex-col">
@@ -470,11 +581,43 @@ Give concise, practical, specific advice grounded strictly in the resume and job
         now={now}
         aiStatus={aiStatus}
         onOpenSettings={() => setSettingsOpen(true)}
+        onOpenTracker={() => setTrackerOpen(true)}
+        trackerCount={applications.length}
         onLoadExample={loadExample}
         onClearAll={clearAll}
       />
 
-      <main className="flex-1 max-w-[1440px] w-full mx-auto px-4 sm:px-6 lg:px-8 py-6">
+      <main className="flex-1 max-w-[1440px] w-full mx-auto px-4 sm:px-6 lg:px-8 py-5 space-y-5">
+        {/* Global Market, Track & Seniority Selector */}
+        <MarketBar
+          marketMode={marketMode}
+          setMarketMode={setMarketMode}
+          roleTrack={roleTrack}
+          setRoleTrack={setRoleTrack}
+          seniority={seniority}
+          setSeniority={setSeniority}
+        />
+
+        {/* Duplicate Application Guard Banner */}
+        {duplicateWarning && (
+          <div className="p-3 rounded-xl bg-amber-500/10 border border-amber-500/25 text-amber-200 text-xs flex items-center justify-between gap-3">
+            <div className="flex items-center gap-2">
+              <AlertTriangle className="w-4 h-4 text-amber-400 shrink-0" />
+              <span>
+                <strong>Duplicate Guard:</strong> This job URL is already in your tracker as{' '}
+                <strong>{duplicateWarning.match.company}</strong> — {duplicateWarning.match.role} ({duplicateWarning.match.status} on {duplicateWarning.match.date}).
+              </span>
+            </div>
+            <button
+              type="button"
+              onClick={() => setTrackerOpen(true)}
+              className="shrink-0 px-2.5 py-1 rounded-lg bg-amber-500/20 hover:bg-amber-500/30 font-semibold"
+            >
+              View Tracker
+            </button>
+          </div>
+        )}
+
         <div className="grid grid-cols-1 lg:grid-cols-12 gap-6 items-start">
           {/* Left Workspace */}
           <div className="lg:col-span-7 space-y-5">
@@ -526,7 +669,7 @@ Give concise, practical, specific advice grounded strictly in the resume and job
                 {isAnalyzing ? (
                   <>
                     <RefreshCw className="w-4 h-4 animate-spin" />
-                    <span>Analyzing Resume &amp; Job Alignment...</span>
+                    <span>Analyzing Resume &amp; Market Compliance...</span>
                   </>
                 ) : (
                   <>
@@ -534,11 +677,11 @@ Give concise, practical, specific advice grounded strictly in the resume and job
                     <span>
                       {results
                         ? canUseAi
-                          ? 'Re-Analyze Match with Gemini'
-                          : 'Re-Analyze Match (Local ATS)'
+                          ? `Re-Analyze (${activeMarketObj.shortLabel})`
+                          : `Re-Analyze Local ATS (${activeMarketObj.shortLabel})`
                         : canUseAi
-                          ? 'Analyze Match with Gemini AI'
-                          : 'Analyze Match (Instant Local ATS)'}
+                          ? `Analyze Match with Gemini (${activeMarketObj.shortLabel})`
+                          : `Analyze Match — Local ATS (${activeMarketObj.shortLabel})`}
                     </span>
                   </>
                 )}
@@ -566,9 +709,15 @@ Give concise, practical, specific advice grounded strictly in the resume and job
               setChatInput={setChatInput}
               isChatting={isChatting}
               onSendChat={handleSendChat}
+              coverLetter={coverLetter}
+              setCoverLetter={setCoverLetter}
+              isGeneratingCoverLetter={isGeneratingCoverLetter}
+              onGenerateCoverLetter={handleGenerateCoverLetter}
               onOpenSettings={() => setSettingsOpen(true)}
+              onOpenTrackerForCurrent={() => setTrackerOpen(true)}
               canUseAi={canUseAi}
               resumeFile={resumeFile}
+              onNotify={showToast}
             />
           </div>
         </div>
@@ -581,7 +730,22 @@ Give concise, practical, specific advice grounded strictly in the resume and job
         onKeysUpdated={handleKeysUpdated}
       />
 
-      {/* Toast Notification */}
+      <TrackerModal
+        isOpen={trackerOpen}
+        onClose={() => setTrackerOpen(false)}
+        applications={applications}
+        onAddApplication={handleAddApplication}
+        onUpdateApplication={handleUpdateApplication}
+        onDeleteApplication={handleDeleteApplication}
+        prefill={{
+          company: jobMeta?.company || '',
+          role: inferredRole,
+          url: jobUrl,
+          marketMode,
+          score: results?.isJobDescription ? results.score : null
+        }}
+      />
+
       {toast && (
         <div className="fixed bottom-5 right-5 z-50 flex items-center gap-2 px-4 py-2.5 rounded-xl bg-zinc-900 border border-zinc-700/80 text-zinc-100 text-xs font-medium shadow-2xl shadow-black/60">
           <CheckCircle2 className="w-4 h-4 text-emerald-400 shrink-0" />

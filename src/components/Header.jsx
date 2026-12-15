@@ -7,9 +7,11 @@ import {
   RotateCcw,
   FileCode2,
   CheckCircle2,
-  Cpu
+  Cpu,
+  ClipboardList,
+  ExternalLink
 } from 'lucide-react';
-import { MODELS } from '../lib/constants';
+import { MODELS, AGENSI_SKILL_URL } from '../lib/constants';
 
 export default function Header({
   selectedModel,
@@ -18,6 +20,8 @@ export default function Header({
   now,
   aiStatus,
   onOpenSettings,
+  onOpenTracker,
+  trackerCount,
   onLoadExample,
   onClearAll
 }) {
@@ -48,8 +52,8 @@ export default function Header({
   };
 
   return (
-    <header className="sticky top-0 z-30 border-b border-zinc-800/80 bg-zinc-950/80 backdrop-blur-xl">
-      <div className="max-w-[1440px] mx-auto px-4 sm:px-6 lg:px-8 py-3.5 flex flex-wrap items-center justify-between gap-3">
+    <header className="sticky top-0 z-30 border-b border-zinc-800/80 bg-zinc-950/85 backdrop-blur-xl">
+      <div className="max-w-[1440px] mx-auto px-4 sm:px-6 lg:px-8 py-3 flex flex-wrap items-center justify-between gap-3">
         {/* Brand */}
         <div className="flex items-center gap-3">
           <div className="w-9 h-9 rounded-xl bg-gradient-to-br from-indigo-500 via-violet-500 to-fuchsia-500 p-[1px] shadow-lg shadow-indigo-500/20">
@@ -63,17 +67,44 @@ export default function Header({
                 ResumeGenie
               </h1>
               <span className="hidden sm:inline-flex items-center px-2 py-0.5 rounded-full text-[10px] font-semibold uppercase tracking-wider bg-indigo-500/15 text-indigo-300 border border-indigo-500/25">
-                v2
+                Global ATS
               </span>
             </div>
-            <p className="text-xs text-zinc-400 hidden sm:block">
-              ATS Compliance, Keyword Gap Analysis &amp; AI Resume Tailoring
+            <p className="text-xs text-zinc-400 hidden md:block">
+              Multi-Market ATS Compliance, Cover Letters, Diff Rewrites &amp; Application Guard
             </p>
           </div>
         </div>
 
         {/* Actions */}
         <div className="flex flex-wrap items-center gap-2">
+          {/* Agensi Skill CTA */}
+          <a
+            href={AGENSI_SKILL_URL}
+            target="_blank"
+            rel="noopener noreferrer"
+            className="hidden xl:inline-flex items-center gap-1.5 px-2.5 py-1.5 text-xs font-medium text-violet-200 bg-violet-500/10 border border-violet-500/25 hover:bg-violet-500/20 rounded-lg transition-colors"
+            title="Run ResumeGenie directly inside Claude Code, Cursor, or Codex"
+          >
+            <span>Agent Skill</span>
+            <ExternalLink className="w-3 h-3 opacity-80" />
+          </a>
+
+          {/* Application Tracker */}
+          <button
+            onClick={onOpenTracker}
+            className="inline-flex items-center gap-1.5 px-3 py-1.5 text-xs font-medium text-zinc-200 bg-zinc-900 border border-zinc-800 hover:border-zinc-700 rounded-lg transition-colors"
+            title="Open Application Tracker & Rejection Post-Mortem"
+          >
+            <ClipboardList className="w-3.5 h-3.5 text-indigo-400" />
+            <span>Tracker</span>
+            {trackerCount > 0 && (
+              <span className="px-1.5 py-0.2 rounded-full text-[10px] font-mono bg-indigo-500/20 text-indigo-300">
+                {trackerCount}
+              </span>
+            )}
+          </button>
+
           {/* AI Status / Settings Trigger */}
           <button
             onClick={onOpenSettings}
@@ -92,7 +123,7 @@ export default function Header({
               className="inline-flex items-center gap-2 px-3 py-1.5 text-xs font-medium text-zinc-200 bg-zinc-900 border border-zinc-800 hover:border-zinc-700 rounded-lg transition-colors"
             >
               <Cpu className="w-3.5 h-3.5 text-indigo-400" />
-              <span>{currentModel.label}</span>
+              <span className="hidden sm:inline">{currentModel.label}</span>
               <ChevronDown
                 className={`w-3.5 h-3.5 text-zinc-500 transition-transform ${
                   dropdownOpen ? 'rotate-180' : ''
@@ -164,16 +195,15 @@ export default function Header({
             className="inline-flex items-center gap-1.5 px-3 py-1.5 text-xs font-medium text-indigo-300 bg-indigo-500/10 border border-indigo-500/20 hover:bg-indigo-500/20 rounded-lg transition-colors"
           >
             <FileCode2 className="w-3.5 h-3.5" />
-            <span>Try Example</span>
+            <span>Example</span>
           </button>
 
           <button
             onClick={onClearAll}
-            className="inline-flex items-center gap-1.5 px-3 py-1.5 text-xs font-medium text-zinc-400 bg-zinc-900 border border-zinc-800 hover:text-zinc-200 hover:border-zinc-700 rounded-lg transition-colors"
+            className="inline-flex items-center gap-1.5 px-2.5 py-1.5 text-xs font-medium text-zinc-400 bg-zinc-900 border border-zinc-800 hover:text-zinc-200 hover:border-zinc-700 rounded-lg transition-colors"
             title="Clear resume, job description, and results"
           >
             <RotateCcw className="w-3.5 h-3.5" />
-            <span className="hidden sm:inline">Reset</span>
           </button>
         </div>
       </div>
